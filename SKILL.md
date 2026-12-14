@@ -8,7 +8,7 @@ description: >-
   entries embedded via <iframe> (play inline in the HTML preview); other files
   (pdf/zip/...) become KB file entries the links point to; local CSS/JS are
   inlined. All referenced files live in ONE child folder of the HTML entry
-  (引用资源（请勿删除）, no per-type sub folders). Use when an HTML with local
+  (引用资源, no per-type sub folders). Use when an HTML with local
   media exceeds the 20MB bundle limit or the media should live in the KB.
   将引用本地图片/音频/视频/附件的 HTML 上传乐享：资源先传乐享、改写引用、单文件上传 HTML；
   视频以乐享视频条目 iframe 内嵌、页内可播；引用文件统一放在 HTML 条目下的一个子目录。
@@ -47,11 +47,11 @@ description: >-
 ```
 <目标目录>
 └── <HTML 标题>                 ← 单文件 .html 条目（可预览）
-    └── 引用资源（请勿删除）      ← 所有引用文件平铺在这一个目录里
+    └── 引用资源                ← 所有引用文件平铺在这一个目录里
         demo（视频）  cover  chart  bgm（音频）  使用说明 …
 ```
 
-- 新建时先在同级建临时目录 `〈标题〉·引用资源（请勿删除）` 收资源，HTML 条目建好后移到其下并改名；中途失败会删掉临时目录。
+- 新建时先在同级建临时目录 `〈标题〉·引用资源` 收资源，HTML 条目建好后移到其下并改名；中途失败会删掉临时目录。
 - 图片/音频在页面里走素材链接，删了目录里的副本不影响显示；**视频 iframe 与附件链接指向目录里的条目，删了就失效**。
 - `--no-archive`：图片/音频不留副本（视频、被 `<a>` 链接的文件仍会上传）。
 
@@ -59,7 +59,7 @@ description: >-
 
 1. 凭证：MCP `lxmcp_` token（条目/上传）+ OpenAPI AppKey/AppSecret（**素材管理**权限）。配置 `config/<profile>/config.json`（默认 `default`，0600，已 gitignore）；缺省回退 `~/.lexiang/openapi.json`（须同 `company_from`）与 `../upload-html-to-lexiang/config/<profile>/config.json`。
 2. 不改源文件：改写结果写到同目录 `<stem>.lexiang.html`（`--output-html` 指定，`--in-place` 才覆盖源）；目录批量模式跳过 `*.lexiang.html`。
-3. 默认新建条目；**更新已有条目必须 `--entry-id`**，否则同目录堆同名条目。更新时复用 HTML 条目下已有的资源目录。
+3. 默认新建条目；**更新已有条目必须 `--entry-id`**，否则同目录堆同名条目。更新时复用 HTML 条目下已有的资源目录（旧默认名「引用资源（请勿删除）」的目录会自动改名为当前名）。
 4. 幂等：manifest（`manifests/html-media-import.json`）按 HTML+资源+内联 CSS/JS+选项算 hash，未变更跳过（`--force` 强制）；素材按 `sha|kind` 全局缓存；目录里的条目按 sha 复用（须仍在当前资源目录下）。
 5. 资源目录里不再被引用的旧条目只在结果 `stale_entries` 里列出；加 `--prune` 才删除（含旧版「图片/音频/视频/其他文件」分类子目录）。
 6. `--json` 时 stdout 只有 JSON，进度走 stderr；单文件异常不中断批量。凭证与 manifest 不入库、不打印。
@@ -83,7 +83,7 @@ python3 $SKILL/html_media_upload.py ./html-dir --parent-entry-id <目录id> --js
 {"status": "succeed | degraded | skipped | dry_run | error",
  "entry_id": "…", "page_url": "https://lexiangla.com/pages/<id>?company_from=…",
  "rewritten_html": "/abs/report.lexiang.html",
- "folder": {"entry_id": "…", "name": "引用资源（请勿删除）", "under_html_entry": true},
+ "folder": {"entry_id": "…", "name": "引用资源", "under_html_entry": true},
  "resources": [{"ref": "assets/demo.mp4", "kind": "video", "action": "video-entry+iframe", "kb_entry_id": "…", "kb_url": "…", "kb_entry_type": "video"},
                {"ref": "assets/a.png", "kind": "image", "action": "asset+archive", "asset_id": "…", "embed_url": "…", "kb_entry_id": "…"}],
  "degraded_resources": [], "missing_resources": [], "stale_entries": [], "pruned_entries": []}

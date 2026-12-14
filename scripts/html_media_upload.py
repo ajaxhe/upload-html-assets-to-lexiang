@@ -5,7 +5,7 @@ Pipeline (per HTML file):
   1. analyze local references (html_refs.analyze_html)
   2. images / audio            -> OpenAPI assets  -> https://lexiangla.com/assets/<id> (inline <img>/<audio>)
   3. referenced files          -> KB entries inside ONE child folder of the HTML entry
-                                  (default "引用资源（请勿删除）", no per-type sub folders)
+                                  (default "引用资源", no per-type sub folders)
        video (mp4/mov/...)     -> real video entry (VOD channel) -> <video> replaced by an <iframe>
                                   of the entry page (plays inline in the Lexiang HTML preview)
        other (pdf/zip/...)     -> file entry -> <a href> rewritten to the entry page
@@ -48,7 +48,6 @@ from lexiang_client import (
     delete_entry,
     delete_entry_quiet,
     describe_entry,
-    ensure_folder,
     entry_page_url,
     list_children,
     move_entry,
@@ -59,7 +58,9 @@ from lexiang_client import (
     upload_local_file,
 )
 
-DEFAULT_SUBDIR_NAME = "引用资源（请勿删除）"
+DEFAULT_SUBDIR_NAME = "引用资源"
+# older default names: an existing folder with one of these names is renamed on update
+LEGACY_SUBDIR_NAMES = ("引用资源（请勿删除）",)
 MANIFEST_PATH = SKILL_DIR / "manifests" / "html-media-import.json"
 MAX_BUNDLE_ZIP_BYTES = 20 * 1024 * 1024  # upload-html-to-lexiang bundle limit (hint only)
 
@@ -226,6 +227,23 @@ class Uploader:
         return {"id": entry.get("id", ""), "name": entry.get("name", ""), "entry_type": entry.get("entry_type", ""),
                 "status": (entry.get("status") or {}).get("status", "")}
 
+    def resource_folder(self, html_entry_id: str) -> str:
+        """Folder under an existing HTML entry; a legacy-named folder is renamed in place."""
+        name = self.args.subdir_name
+        legacy = None
+        for child in list_children(self.client, html_entry_id):
+            if child.get("entry_type") != "folder":
+                continue
+            if child.get("name") == name:
+                return child["id"]
+            if legacy is None and child.get("name") in LEGACY_SUBDIR_NAMES:
+                legacy = child
+        if legacy:
+            self.log(f"  资源目录改名：{legacy['name']} -> {name}")
+            rename_entry(self.client, legacy["id"], name)
+            return legacy["id"]
+        return create_folder(self.client, html_entry_id, name)
+
     # ---- main ------------------------------------------------------------
     def process(self, html_path: Path, parent_entry_id: str) -> dict:
         args = self.args
@@ -269,7 +287,7 @@ class Uploader:
             folder_id = ""
             if to_archive:
                 if args.entry_id:
-                    folder_id = ensure_folder(self.client, args.entry_id, args.subdir_name)
+                    folder_id = self.resource_folder(args.entry_id)
                 else:
                     # the HTML entry does not exist yet: build the folder as a sibling, move it under later
                     folder_id = temp_folder = create_folder(self.client, parent_entry_id, f"〈{title}〉·{args.subdir_name}")
