@@ -1,0 +1,18 @@
+__pycache__/
+*.py[cod]
+*.pyc
+.DS_Store
+*.egg-info/
+.venv/
+venv/
+.env
+*.log
+out/
+output/
+
+# 配置与上传状态（含 token / app_secret / entry_id，严禁入库）；仅模板入库
+config/*
+!config/default/
+config/default/*
+!config/default/config.example.json
+manifests/

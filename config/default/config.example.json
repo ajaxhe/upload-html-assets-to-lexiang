@@ -1,0 +1,19 @@
+{
+  "_comment": "upload-html-assets-to-lexiang 配置模板。复制到 config/<profile>/config.json（默认 default），chmod 600。",
+  "_必填": "mcp_token / company_from / target_space_id —— 与 upload-html-to-lexiang 相同；openapi_app_key / openapi_app_secret / openapi_staff_id / api_base —— 乐享管理后台【开发-接口凭证管理】的 AppKey（需【素材管理】权限），用于上传图片/音频素材",
+  "_可选": "target_entry_id（默认上传目录，不填 = target_space_id 知识库根目录）、mcp_base_url（私有化 MCP 地址）、web_base（默认 https://lexiangla.com，链接域名）",
+  "_回退": "openapi_* 缺省时自动读 ~/.lexiang/openapi.json（同公司）；mcp_token 等缺省时自动读 ../upload-html-to-lexiang/config/<profile>/config.json",
+
+  "mcp_token": "<lxmcp_xxx>",
+  "company_from": "<company_from>",
+  "target_space_id": "<目标知识库 space_id>",
+  "target_entry_id": "",
+
+  "openapi_app_key": "<app_key>",
+  "openapi_app_secret": "<app_secret>",
+  "openapi_staff_id": "<staff_id>",
+  "api_base": "https://lxapi.lexiangla.com",
+
+  "mcp_base_url": "",
+  "web_base": "https://lexiangla.com"
+}
