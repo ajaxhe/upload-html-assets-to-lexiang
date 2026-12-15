@@ -36,6 +36,7 @@ description: >-
 | `srcset` / 行内 `style` / `<style>` 里的 `url()`、`<link rel=icon>` | 素材 | 素材 URL | ✅ |
 | 外链 http(s) / `data:` / `#`；只有外链源的 `<video>` | — | 不动（本地 poster 仍改写） | — |
 | 本地文件不存在 | — | 红框占位 `[资源缺失：xxx]`，`<a>` 置为 `#` | 计入 `missing_resources` |
+| **内嵌 base64 媒体**（`src="data:image/png;base64,…"`、`<script id="assets">{key: data:…}</script>` 水合） | 先提取成本地文件（默认 `<文件名>_embedded/`）再按上面各行处理 | 换成乐享地址 / iframe | 同左 |
 
 要点（证据见 `references/lexiang-api-notes.md`）：
 - `<img>/<audio>` **只能**用素材链接；`/pages/<id>` 条目页链接放进 `<img src>` 会裂图。
@@ -61,8 +62,9 @@ description: >-
 2. 不改源文件：改写结果写到同目录 `<stem>.lexiang.html`（`--output-html` 指定，`--in-place` 才覆盖源）；目录批量模式跳过 `*.lexiang.html`。
 3. 默认新建条目；**更新已有条目必须 `--entry-id`**，否则同目录堆同名条目。更新时复用 HTML 条目下已有的资源目录（旧默认名「引用资源（请勿删除）」的目录会自动改名为当前名）。
 4. 幂等：HTML 条目在乐享被删掉后，下次运行会自动重新新建，不会误判为跳过。manifest（`manifests/html-media-import.json`）按 HTML+资源+内联 CSS/JS+选项算 hash，未变更跳过（`--force` 强制）；素材按 `sha|kind` 全局缓存；目录里的条目按 sha 复用（须仍在当前资源目录下）。
-5. 资源目录里不再被引用的旧条目只在结果 `stale_entries` 里列出；加 `--prune` 才删除（含旧版「图片/音频/视频/其他文件」分类子目录）。
-6. `--json` 时 stdout 只有 JSON，进度走 stderr；单文件异常不中断批量。凭证与 manifest 不入库、不打印。
+5. **内嵌 base64 媒体自动落地**：HTML 里以 base64 内嵌的图片/音频/视频（含 `<script id="assets">` 键值水合写法）先提取为本地文件再分别上传，默认目录 `<文件名>_embedded/`，小于 `--inline-min-kb`（默认 4KB）保持内联；`--no-extract-inline` 关闭；提取后 HTML 仍超 `--max-html-mb`（默认 10MB）会在结果里告警。
+6. 资源目录里不再被引用的旧条目只在结果 `stale_entries` 里列出；加 `--prune` 才删除（含旧版「图片/音频/视频/其他文件」分类子目录）。
+7. `--json` 时 stdout 只有 JSON，进度走 stderr；单文件异常不中断批量。凭证与 manifest 不入库、不打印。
 
 ## 用法
 
@@ -83,6 +85,8 @@ python3 $SKILL/html_media_upload.py ./html-dir --parent-entry-id <目录id> --js
 {"status": "succeed | degraded | skipped | dry_run | error",
  "entry_id": "…", "page_url": "https://lexiangla.com/pages/<id>?company_from=…",
  "rewritten_html": "/abs/report.lexiang.html",
+ "html_size_before": 74953736, "html_size_after": 2490719,
+ "inline_dir": "/abs/report_embedded", "inline_extracted": [{"name": "video-01.mp4", "kind": "video", "size": 5701857, "mime": "video/mp4"}],
  "folder": {"entry_id": "…", "name": "引用资源", "under_html_entry": true},
  "resources": [{"ref": "assets/demo.mp4", "kind": "video", "action": "video-entry+iframe", "kb_entry_id": "…", "kb_url": "…", "kb_entry_type": "video"},
                {"ref": "assets/a.png", "kind": "image", "action": "asset+archive", "asset_id": "…", "embed_url": "…", "kb_entry_id": "…"}],

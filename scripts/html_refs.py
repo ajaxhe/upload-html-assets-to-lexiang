@@ -13,8 +13,11 @@ a[href] / embed / object ...). apply_rewrites() swaps them for Lexiang URLs.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import html as html_mod
+import json
+import mimetypes
 import re
 import urllib.parse
 from dataclasses import dataclass, field
@@ -160,6 +163,8 @@ def is_external_ref(url: str) -> bool:
         return True
     if lower.startswith("{{") or lower.startswith("${"):
         return True
+    if lower.startswith("/"):  # server-absolute path, not a file next to the HTML
+        return True
     return False
 
 
@@ -247,6 +252,7 @@ class VideoBlock:
     poster: str = ""  # resource key
     title_hint: str = ""
     width: int = 0
+    height: int = 0
 
 
 @dataclass
@@ -335,10 +341,15 @@ def analyze_html(html_text: str, html_dir: Path) -> Analysis:
         poster = _local_value(attrs.get("poster"))
         if poster:
             block.poster = _add_resource(analysis, html_dir, poster, "poster")[0]
-        block.title_hint = (attrs.get("title").value if attrs.get("title") else "") or ""
-        width_attr = attrs.get("width")
-        if width_attr and width_attr.value.strip().isdigit():
-            block.width = int(width_attr.value.strip())
+        block.title_hint = (
+            (attrs.get("title").value if attrs.get("title") else "")
+            or (attrs.get("aria-label").value if attrs.get("aria-label") else "")
+            or ""
+        ).strip()
+        for dim in ("width", "height"):
+            attr = attrs.get(dim)
+            if attr and attr.value.strip().isdigit():
+                setattr(block, dim, int(attr.value.strip()))
         analysis.video_blocks.append(block)
         video_ranges.append((block.start, block.end))
 
@@ -483,16 +494,19 @@ def missing_placeholder(ref: str) -> str:
     )
 
 
-def video_iframe_html(embed_url: str, label: str, width: int = 0) -> str:
+def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 0) -> str:
     """Embed the Lexiang video entry via its player-only page
     /pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0.
     The HTML preview runs on *.html-sandbox.lexiang-app.com; a lexiangla.com
     iframe there carries the viewer's login and plays inline."""
     max_width = f"{max(width, 480)}px" if width else "800px"
+    ratio = width / height if width and height and 0.4 <= width / height <= 2.6 else 16 / 10
+    aspect = f"{ratio:.4f}".rstrip("0").rstrip(".")
     return (
-        f'<iframe class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" loading="lazy" '
+        # NB: no loading="lazy" — inside a CSS transform:scale() deck Chromium may never load a lazy iframe
+        f'<iframe class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" '
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
-        f'style="display:block;width:100%;max-width:{max_width};aspect-ratio:16/10;'
+        f'style="display:block;width:100%;max-width:{max_width};aspect-ratio:{aspect};'
         'border:1px solid #e5e8ec;border-radius:8px;background:#fff;"></iframe>'
     )
 
@@ -594,7 +608,8 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
         label = block.title_hint or (Path(info["path"]).name if info.get("path") else "") or "视频"
         page_url = info.get("kb_url", "")
         if video_embed == "iframe" and page_url:
-            snippet = video_iframe_html(info.get("video_embed_url") or page_url, html_mod.unescape(label), block.width)
+            snippet = video_iframe_html(info.get("video_embed_url") or page_url, html_mod.unescape(label),
+                                        block.width, block.height)
         else:
             poster = mapping.get(block.poster, {}).get("embed_url", "") if block.poster else ""
             snippet = video_card_html(html_mod.unescape(label), page_url, poster)
@@ -611,3 +626,122 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
     if edits and REWRITE_MARKER not in out:
         out = REWRITE_MARKER + out
     return out
+
+# --------------------------------------------------------------------------- #
+# Inline (base64) media -> real files
+# --------------------------------------------------------------------------- #
+INLINE_DATA_RE = re.compile(
+    r"data:(?P<mime>[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+)(?P<params>(?:;[A-Za-z0-9=.+-]+)*);base64,(?P<payload>[A-Za-z0-9+/=\s]+)"
+)
+MIME_EXT = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/gif": ".gif",
+    "image/webp": ".webp", "image/svg+xml": ".svg", "image/bmp": ".bmp", "image/avif": ".avif",
+    "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+    "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac",
+    "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "video/x-m4v": ".m4v",
+}
+INLINE_KINDS = {"image": "image", "audio": "audio", "video": "video"}
+ASSETS_SCRIPT_RE = re.compile(r"""<script[^>]*\bid=["']assets["'][^>]*>(.*?)</script>""", re.IGNORECASE | re.DOTALL)
+
+
+def _decode_payload(payload: str) -> bytes:
+    cleaned = re.sub(r"\s+", "", payload)
+    cleaned += "=" * (-len(cleaned) % 4)
+    return base64.b64decode(cleaned)
+
+
+def asset_key_map(text: str) -> dict[str, str]:
+    """<script id="assets">{key: url-or-dataURI}</script> — decks hydrate src from it."""
+    mapping: dict[str, str] = {}
+    for match in ASSETS_SCRIPT_RE.finditer(text):
+        try:
+            data = json.loads(match.group(1))
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            mapping.update({str(k): v for k, v in data.items() if isinstance(v, str)})
+    return mapping
+
+
+def extract_inline_media(
+    text: str,
+    out_dir: Path,
+    min_bytes: int = 4096,
+    asset_keys: dict[str, str] | None = None,
+) -> tuple[str, list[dict]]:
+    """Write every embedded base64 image/audio/video to out_dir and point the HTML at the file.
+
+    Returns (new_text, extracted) where extracted items are
+    {name, path, kind, mime, size, sha, occurrences}.
+    Small payloads (< min_bytes) stay inline: extracting a 1 KB icon is not worth a round trip.
+    """
+    by_sha: dict[str, dict] = {}
+    edits: list[tuple[int, int, str]] = []
+    counters = {"image": 0, "audio": 0, "video": 0}
+    for match in INLINE_DATA_RE.finditer(text):
+        mime = match.group("mime").lower()
+        kind = INLINE_KINDS.get(mime.split("/", 1)[0], "")
+        if not kind:
+            continue  # fonts / svg+xml fonts ... keep inline
+        payload = match.group("payload")
+        approx = len(re.sub(r"\s+", "", payload)) * 3 // 4
+        if approx < min_bytes:
+            continue
+        try:
+            data = _decode_payload(payload)
+        except (ValueError, TypeError):
+            continue
+        if not data:
+            continue
+        sha = hashlib.sha256(data).hexdigest()
+        item = by_sha.get(sha)
+        if item is None:
+            counters[kind] += 1
+            ext = MIME_EXT.get(mime) or (mimetypes.guess_extension(mime) or ".bin")
+            path = out_dir / f"{kind}-{counters[kind]:02d}{ext}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            item = {"name": path.name, "path": str(path), "kind": kind, "mime": mime,
+                    "size": len(data), "sha": sha, "occurrences": 0}
+            by_sha[sha] = item
+        item["occurrences"] += 1
+        edits.append((match.start(), match.end(), item["name"]))
+    if not edits:
+        return text, []
+
+    new_text = text
+    for start, end, name in sorted(edits, key=lambda e: e[0], reverse=True):
+        new_text = new_text[:start] + name + new_text[end:]
+
+    # elements that only carry an assets-map key (src filled in at runtime) need a real src
+    new_text = _inject_asset_refs(new_text, asset_keys if asset_keys is not None else asset_key_map(new_text))
+    return new_text, sorted(by_sha.values(), key=lambda i: i["name"])
+
+
+def _inject_asset_refs(text: str, keys: dict[str, str], base_dir: Path | None = None) -> str:
+    """<img data-asset="k"> / <video data-asset="k" data-poster="p"> -> add src / poster."""
+    if not keys:
+        return text
+    tags, _ = scan_html(text)
+    edits: list[tuple[int, int, str]] = []
+    for tag in tags:
+        if tag.closing or tag.name not in ("img", "video", "source", "audio"):
+            continue
+        attrs = {a.name: a for a in parse_attrs(tag)}
+        key = attrs.get("data-asset")
+        ref = keys.get(key.value.strip(), "") if key and key.value else ""
+        inserts = ""
+        if ref and "src" not in attrs and not is_external_ref(ref):
+            inserts += f' src="{html_mod.escape(ref, quote=True)}"'
+        poster_key = attrs.get("data-poster")
+        poster_ref = keys.get(poster_key.value.strip(), "") if poster_key and poster_key.value else ""
+        if poster_ref and "poster" not in attrs and not is_external_ref(poster_ref):
+            inserts += f' poster="{html_mod.escape(poster_ref, quote=True)}"'
+        if inserts:
+            m = TAG_HEAD_RE.match(text, tag.start)
+            if m:
+                edits.append((m.end(), m.end(), inserts))
+    for start, end, insert in sorted(edits, key=lambda e: e[0], reverse=True):
+        text = text[:start] + insert + text[end:]
+    return text
+

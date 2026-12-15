@@ -60,3 +60,15 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 
 - MCP 客户端保留网关兜底：业务工具返回 `tool is not allowed`（未带 `preset=all`）时改走 `call_tool`；元工具不能经 `call_tool` 转发。
 - 含 `os.system` 等敏感片段的正文可能被 WAF 拦截（沿用 upload-html-to-lexiang 经验）。
+
+## 7. 大 HTML：内嵌 base64 媒体（2026-12-15）
+
+- WBP 导出的演示 deck 会把素材全塞进 \`<script id="assets" type="application/json">{key: "data:image/png;base64,…"}</script>\`（145 个键，69.7 MB），页面里 \`<img data-asset>\`/\`<video data-asset data-poster>\` 不带 src，
+  由水合脚本 \`el.src = ASSETS[el.dataset.asset]\` 填。另有 3 处直接写在 \`src=\`/\`poster=\` 里的 base64。
+- 处理办法：按 \`data:(mime);base64,\` 全文扫描 → 解码落盘 → 原文替换成相对路径；\`data-asset\` 有键但缺 src 的元素补上 src/poster（键值表取自同一段 JSON）。
+  实测 74.95 MB → 2.44 MB，135 张图 + 4 个视频（39 MB）。
+- 这类 deck 还会引用 \`/page/page_comm/inject.js\`（服务器绝对路径，本地没有）：**不能当本地资源**，否则会被替换成「资源缺失」注释而删掉 script 标签。根路径一律按外链保留。
+- 补齐 src 后，\`<video>\` 会被正常识别并按 iframe 方案改写；原 \`width\`/\`height\` 属性用来决定 iframe 的 aspect-ratio。
+- **iframe 不要加 \`loading="lazy"\`**：deck 常给 \`.slide\` 套 \`transform: translate(-50%,-50%) scale(var(--scale))\`，惰性 iframe 在这种容器里可能永远不加载。
+- 嵌入页参数实测（2026-12-15，视频条目）：\`ui_page_topbar=0\`/\`ui_page_footer=0\`/\`ui_space_sidebar=0\` 生效；**\`ui_ai_panel=0\` 不生效**，另试 \`ui_right_panel\`/\`ui_ai_sidebar\`/\`ui_transcript_panel\`/\`ui_panel\` 也都无效。窄 iframe（约 ≤ 800px）里面板会自动收起，所以嵌入场景影响不大，直接开宽窗口才会看到「知识点/文稿」。
+- 这次 4 个视频条目 \`status=finished\`（此前样例是 \`failed/video_content_empty\`），嵌入页里点播放正常（0:10/1:12）。再次说明 status 不等于能否播放。

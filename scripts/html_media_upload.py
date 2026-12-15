@@ -34,6 +34,7 @@ from html_refs import (
     Resource,
     analyze_html,
     apply_rewrites,
+    extract_inline_media,
     extract_title,
 )
 from lexiang_client import (
@@ -252,19 +253,42 @@ class Uploader:
         raw = html_path.read_bytes()
         text = raw.decode("utf-8", errors="replace")
         title = args.name or extract_title(text, html_path)
-        analysis = analyze_html(text, html_path.parent)
+
+        # base64 media embedded in the HTML -> real files next to it, then uploaded separately
+        inline_dir: Path | None = None
+        extracted: list[dict] = []
+        work_dir = html_path.parent
+        if args.extract_inline:
+            target = (Path(args.inline_dir).expanduser() if args.inline_dir
+                      else html_path.with_name(f"{html_path.stem}_embedded"))
+            inline_dir = Path(tempfile.mkdtemp(prefix="lxinline_")) if args.dry_run else target
+            text, extracted = extract_inline_media(text, inline_dir, args.inline_min_kb * 1024)
+            if extracted:
+                work_dir = inline_dir
+                self.log(f"  内嵌媒体：{len(extracted)} 个文件写入 {inline_dir}")
+        html_size_after = len(text.encode("utf-8"))
+        analysis = analyze_html(text, work_dir)
         resources = list(analysis.resources.values())
         content_hash = compute_hash(raw, analysis, args)
         base = {"source": str(html_path), "title": title}
+        inline_info = {
+            "inline_extracted": [{k: i[k] for k in ("name", "kind", "size", "mime")} for i in extracted],
+            "inline_dir": str(inline_dir) if extracted else "",
+            "html_size_before": len(raw),
+            "html_size_after": html_size_after,
+        }
 
         if args.dry_run:
             assets_size = sum(r.size for r in resources if not r.missing)
-            return {**base, "status": "dry_run", "content_hash": content_hash[:12],
-                    "html_size": len(raw), "assets_total_size": assets_size,
-                    "would_exceed_bundle_20mb": len(raw) + assets_size > MAX_BUNDLE_ZIP_BYTES,
-                    "inline_css": len(analysis.css_files), "inline_js": len(analysis.js_files),
-                    "resources": [resource_row(r, args) for r in resources],
-                    "message": "dry-run 完成，未上传"}
+            result = {**base, "status": "dry_run", "content_hash": content_hash[:12], **inline_info,
+                      "html_size": html_size_after, "assets_total_size": assets_size,
+                      "would_exceed_bundle_20mb": html_size_after + assets_size > MAX_BUNDLE_ZIP_BYTES,
+                      "inline_css": len(analysis.css_files), "inline_js": len(analysis.js_files),
+                      "resources": [resource_row(r, args) for r in resources],
+                      "message": "dry-run 完成，未上传"}
+            if extracted and inline_dir is not None:
+                shutil.rmtree(inline_dir, ignore_errors=True)
+            return result
 
         prev_record = self.manifest.get(source_key) if self.manifest else {}
         if (prev_record and not args.force and prev_record.get("content_hash") == content_hash
@@ -360,8 +384,10 @@ class Uploader:
                     else:
                         stale.append(item)
 
+            too_big = len(body) > args.max_html_mb * 1024 * 1024
             record = {
-                **base, "status": "degraded" if degraded else "succeed",
+                **base, "status": "degraded" if (degraded or too_big) else "succeed",
+                **inline_info,
                 "entry_id": html_entry_id, "page_url": entry_page_url(self.cfg, html_entry_id),
                 "video_embed": args.video_embed, "embed_mode": args.embed_mode,
                 "content_hash": content_hash, "rewritten_html": str(out_path), "html_size": len(body),
@@ -369,6 +395,9 @@ class Uploader:
                 "resources": rows, "degraded_resources": degraded, "missing_resources": missing,
                 "stale_entries": stale, "pruned_entries": pruned,
                 "message": "上传成功" + ("（视频为链接卡片，不能页内播放）" if degraded else "")
+                           + (f"；内嵌媒体已提取 {len(extracted)} 个文件到 {inline_dir}"
+                              f"（{inline_info['html_size_before'] // 1024} KB -> {len(body) // 1024} KB）" if extracted else "")
+                           + (f"；HTML 仍有 {len(body) // 1024 // 1024} MB，超过 {args.max_html_mb} MB 建议再精简" if too_big else "")
                            + (f"；资源目录里有 {len(stale)} 个未被引用的旧条目，可加 --prune 清理" if stale else ""),
             }
             if self.manifest:
@@ -403,6 +432,15 @@ def build_parser() -> argparse.ArgumentParser:
                    help="图片/音频链接：assets=lexiangla.com/assets/<id>（默认）；public=公网 CDN 地址")
     p.add_argument("--subdir-name", default=DEFAULT_SUBDIR_NAME, help=f"HTML 条目下的资源目录名（默认 {DEFAULT_SUBDIR_NAME}）")
     p.add_argument("--no-archive", action="store_true", help="图片/音频不在资源目录留副本（视频与链接文件仍会上传）")
+    p.add_argument("--extract-inline", dest="extract_inline", action="store_true", default=True,
+                   help="把 HTML 里内嵌的 base64 图片/音频/视频提取成本地文件再分别上传（默认开启）")
+    p.add_argument("--no-extract-inline", dest="extract_inline", action="store_false",
+                   help="保留内嵌 base64，不做提取（文件会很大，通常不建议）")
+    p.add_argument("--inline-dir", help="内嵌媒体提取目录（默认源文件旁的 <文件名>_embedded/）")
+    p.add_argument("--inline-min-kb", type=int, default=4,
+                   help="只提取大于该体积（KB）的内嵌媒体，更小的保持内联（默认 4）")
+    p.add_argument("--max-html-mb", type=int, default=10,
+                   help="上传的 HTML 超过该体积（MB）时在结果里告警（默认 10）")
     p.add_argument("--prune", action="store_true", help="删除资源目录里未被当前 HTML 引用的旧条目（含旧版分类子目录）")
     p.add_argument("--output-html", help="改写后 HTML 输出路径（默认同目录 <stem>.lexiang.html）")
     p.add_argument("--in-place", action="store_true", help="直接覆盖源 HTML")

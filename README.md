@@ -87,6 +87,27 @@ python3 $SKILL/html_media_upload.py ./html目录 --parent-entry-id <目录id> --
 
 ---
 
+## 内嵌 base64 的大文件（重要）
+
+很多工具导出的 HTML 会把图片、视频直接以 base64 塞进文件里（`src="data:image/png;base64,..."`，或者塞在一段 `<script id="assets">{"key":"data:video/mp4;base64,..."}</script>` 里，页面加载时再用脚本填进 `src`）。这种文件动辄几十 MB，直接上传又慢又容易失败。
+
+本 skill 会**先把这些内嵌媒体落成本地文件，再分别上传**：
+
+```
+WorkBuddy方案.html                      74 MB
+WorkBuddy方案_embedded/                 ← 自动生成，媒体原文件都在这里
+├── image-01.png … image-135.png        135 张图，共 16 MB
+├── video-01.mp4 … video-04.mp4         4 个视频，共 39 MB
+```
+
+- 提取后 HTML 从 **74.9 MB 降到 2.4 MB**，页面里的引用换成本地文件名，随后走正常流程上传到乐享。
+- 文件名按类型编号（`image-01.png`、`video-01.mp4`），内容相同的重复引用只存一份。
+- 目录名可用 `--inline-dir` 改；小于 4 KB 的小图标保持内联不提取（`--inline-min-kb` 可调）。
+- 不需要这个行为时加 `--no-extract-inline`。
+- 上传后如果 HTML 仍超过 10 MB（`--max-html-mb`），结果里会给出体积告警。
+
+> 已经内嵌了 base64 的页面，图片、视频都是从这里提取出来的文件上传的，所以「引用资源」目录里可以不加副本——这类文件建议配合 `--no-archive` 使用。
+
 ## 每种资源怎么处理
 
 | 本地引用 | 传到乐享哪里 | HTML 里改成 | 页面效果 |
@@ -162,6 +183,7 @@ python3 $SKILL/html_media_upload.py ./html目录 --parent-entry-id <目录id> --
 
 ## 几个设计约定
 
+- **内嵌媒体只提取一次**：`<文件名>_embedded/` 里的文件按内容去重，重复引用只存一份。
 - **不改你的源文件**：改写结果另存为 `<文件名>.lexiang.html`。批量模式会自动跳过这类文件。
 - **重复运行不会重复上传**：HTML 和资源都没变时直接跳过（`skipped`）；同一张图片全局只传一次。如果条目在乐享里被删了，下次运行会自动重新上传。
 - **更新时复用旧资源**：带 `--entry-id` 更新时，没有变化的资源条目会直接复用，不会重复生成。
@@ -184,6 +206,9 @@ python3 $SKILL/html_media_upload.py ./html目录 --parent-entry-id <目录id> --
 
 **视频嵌入的地方显示「页面不存在」？**
 「引用资源」里的视频条目被删了。用 `--entry-id ... --force` 重新上传一次即可。
+
+**上传时提示 HTML 太大 / 传得很慢？**
+说明里面内嵌了 base64 媒体。确认没有加 `--no-extract-inline`，正常会自动提取到 `<文件名>_embedded/`。
 
 **提示 401 / 凭证过期？**
 到 https://lexiangla.com/ai/claw 重新获取 `mcp_token`，填回配置文件。
