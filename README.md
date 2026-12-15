@@ -87,26 +87,26 @@ python3 $SKILL/html_media_upload.py ./html目录 --parent-entry-id <目录id> --
 
 ---
 
-## 内嵌 base64 的大文件（重要）
+## 内嵌 base64 的大文件
 
 很多工具导出的 HTML 会把图片、视频直接以 base64 塞进文件里（`src="data:image/png;base64,..."`，或者塞在一段 `<script id="assets">{"key":"data:video/mp4;base64,..."}</script>` 里，页面加载时再用脚本填进 `src`）。这种文件动辄几十 MB，直接上传又慢又容易失败。
 
-本 skill 会**先把这些内嵌媒体落成本地文件，再分别上传**：
+本 skill 只把**大块头**拿出来：**图片和视频，单个不小于 1 MB**（`--inline-min-mb` 可调）。音频、其它格式、以及 1 MB 以下的文件保持内联，不动。
 
 ```
-WorkBuddy方案.html                      74 MB
-WorkBuddy方案_embedded/                 ← 自动生成，媒体原文件都在这里
-├── image-01.png … image-135.png        135 张图，共 16 MB
-├── video-01.mp4 … video-04.mp4         4 个视频，共 39 MB
+WorkBuddy方案.html                      74.9 MB
+WorkBuddy方案_embedded/                 ← 自动生成，提取出来的大文件
+├── video-01.mp4 … video-04.mp4         4 个视频，38 MB
+└── image-01.png image-02.png           2 张超过 1 MB 的图
 ```
 
-- 提取后 HTML 从 **74.9 MB 降到 2.4 MB**，页面里的引用换成本地文件名，随后走正常流程上传到乐享。
-- 文件名按类型编号（`image-01.png`、`video-01.mp4`），内容相同的重复引用只存一份。
-- 目录名可用 `--inline-dir` 改；小于 4 KB 的小图标保持内联不提取（`--inline-min-kb` 可调）。
+- 提取后 HTML 74.9 MB → 16.9 MB（剩下的都是 1 MB 以下的小图，留在文件里），页面里的引用换成本地文件名，随后走正常流程上传到乐享。
+- 文件名按类型编号（`image-01.png`、`video-01.mp4`），内容相同的重复引用只存一份；下次运行会清掉上次提取、这次不再用的文件。
+- 想再瘦一点就调低阈值，例如 `--inline-min-mb 0.3`（300 KB 以上的图也会被拆出来，文件数会明显变多）。
 - 不需要这个行为时加 `--no-extract-inline`。
 - 上传后如果 HTML 仍超过 10 MB（`--max-html-mb`），结果里会给出体积告警。
 
-> 已经内嵌了 base64 的页面，图片、视频都是从这里提取出来的文件上传的，所以「引用资源」目录里可以不加副本——这类文件建议配合 `--no-archive` 使用。
+> 内嵌 base64 的图片、视频都是从提取出来的文件上传的，本地已经有原文件，所以这类页面可以配合 `--no-archive` 使用：「引用资源」目录里不再重复放副本。
 
 ## 每种资源怎么处理
 
@@ -133,6 +133,8 @@ WorkBuddy方案_embedded/                 ← 自动生成，媒体原文件都�
 ```
 
 播放器由乐享自己签名，观看者处于登录状态就能在页面里直接播放。如果想改成点击跳转的链接卡片，加 `--video-embed card`。
+
+> 原 `<video>` 带内联 `style`（例如绝对定位 `position:absolute; left/top/width/height`，wbp 导出的幻灯片就是这种写法）时，外层 wrapper 原样沿用这段 style（不追加边框/背景），保证播放器落在原来的位置。另外乐享播放器 `.video-container` 有 `min-height:500px`，iframe 直接给得又小又矮时布局会被裁掉（播放/暂停控制条看不到）：所以盒子小于 500px 高（或 <480px 宽）时，iframe 内部先按 500px 高、与盒子同比例的安全尺寸（宽上限 900px，避免右侧出现知识点面板）渲染，再用 `transform: scale()` 等比缩进原盒子，同时把 `.video-container` 的 `padding:0 25px 30px` 白边用负向平移 + wrapper `overflow:hidden` 裁到盒子外，让视频画面铺满原盒子。
 
 ---
 
@@ -166,7 +168,7 @@ WorkBuddy方案_embedded/                 ← 自动生成，媒体原文件都�
 | `--dry-run` | 只分析、不上传 |
 | `--target-url` / `--parent-entry-id` | 上传到哪个目录 |
 | `--entry-id` | 原地更新已有的 HTML 条目 |
-| `--name` | 条目标题（默认取 HTML 的 `<title>`） |
+| `--name` | 条目标题（默认取 HTML 文件名，不含扩展名） |
 | `--video-embed card` | 视频改成链接卡片，不在页面里内嵌播放 |
 | `--embed-mode public` | 图片、音频改用公网 CDN 地址（HTML 要在乐享以外的地方打开时用） |
 | `--no-archive` | 图片、音频不在「引用资源」目录留副本 |

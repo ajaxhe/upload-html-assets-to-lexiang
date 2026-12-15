@@ -47,7 +47,7 @@ description: >-
 
 ```
 <目标目录>
-└── <HTML 标题>                 ← 单文件 .html 条目（可预览）
+└── <HTML 文件名>               ← 单文件 .html 条目（可预览；条目标题默认取文件名，--name 可覆盖）
     └── 引用资源                ← 所有引用文件平铺在这一个目录里
         demo（视频）  cover  chart  bgm（音频）  使用说明 …
 ```
@@ -62,7 +62,7 @@ description: >-
 2. 不改源文件：改写结果写到同目录 `<stem>.lexiang.html`（`--output-html` 指定，`--in-place` 才覆盖源）；目录批量模式跳过 `*.lexiang.html`。
 3. 默认新建条目；**更新已有条目必须 `--entry-id`**，否则同目录堆同名条目。更新时复用 HTML 条目下已有的资源目录（旧默认名「引用资源（请勿删除）」的目录会自动改名为当前名）。
 4. 幂等：HTML 条目在乐享被删掉后，下次运行会自动重新新建，不会误判为跳过。manifest（`manifests/html-media-import.json`）按 HTML+资源+内联 CSS/JS+选项算 hash，未变更跳过（`--force` 强制）；素材按 `sha|kind` 全局缓存；目录里的条目按 sha 复用（须仍在当前资源目录下）。
-5. **内嵌 base64 媒体自动落地**：HTML 里以 base64 内嵌的图片/音频/视频（含 `<script id="assets">` 键值水合写法）先提取为本地文件再分别上传，默认目录 `<文件名>_embedded/`，小于 `--inline-min-kb`（默认 4KB）保持内联；`--no-extract-inline` 关闭；提取后 HTML 仍超 `--max-html-mb`（默认 10MB）会在结果里告警。
+5. **内嵌 base64 媒体按体积选择性落地**：只把**不小于 `--inline-min-mb`（默认 1MB）的图片和视频**提取成文件再分别上传（含 `<script id="assets">` 键值水合写法），默认目录 `<文件名>_embedded/`；音频、其它格式、小于阈值的文件一律保持内联不动，避免把页面切成一堆碎文件。`--no-extract-inline` 关闭；提取后 HTML 仍超 `--max-html-mb`（默认 10MB）会在结果里告警；下次运行会清掉上次提取、这次不再用的文件。
 6. 资源目录里不再被引用的旧条目只在结果 `stale_entries` 里列出；加 `--prune` 才删除（含旧版「图片/音频/视频/其他文件」分类子目录）。
 7. `--json` 时 stdout 只有 JSON，进度走 stderr；单文件异常不中断批量。凭证与 manifest 不入库、不打印。
 
@@ -96,7 +96,7 @@ python3 $SKILL/html_media_upload.py ./html-dir --parent-entry-id <目录id> --js
 
 ## 限制（如实告知用户）
 
-- 视频 iframe 宽度较窄时（默认最大 800px，原 `<video width>` 作参考、最小 480px）只显示播放器；单独在很宽的窗口打开嵌入页时，右侧仍会出现「知识点/文稿」面板（`ui_ai_panel=0` 不隐藏它，2026-12-15 实测）。把 `.lexiang.html` 拿到乐享站外打开时 iframe/素材需登录，站外场景用 `--video-embed card --embed-mode public`。
+- 视频 iframe 宽度较窄时（默认最大 800px，原 `<video width>` 作参考、最小 480px）只显示播放器；单独在很宽的窗口打开嵌入页时，右侧仍会出现「知识点/文稿」面板（`ui_ai_panel=0` 不隐藏它，2026-12-15 实测）。乐享播放器 `.video-container` 有 `min-height:500px`：原 `<video>` 的盒子低于 500px 时，iframe 会按 500px 高同比例渲染再 `transform: scale()` 缩进原盒子并裁掉播放器 `.video-container` 的 `padding:0 25px 30px` 白边（wrapper 加 `overflow:hidden`），否则控制条会被裁掉或四周空白过多；原 `<video style>` 原样放在外层 wrapper 上，不追加边框/背景。把 `.lexiang.html` 拿到乐享站外打开时 iframe/素材需登录，站外场景用 `--video-embed card --embed-mode public`。
 - 素材接口只收 png/jpg/jpeg/gif 与 mp3/wav/ogg，其余格式依赖本机 `sips`/`ffmpeg` 转换，都没有时报错。
 - 单个图片素材的大小上限官方未给，超大图失败会以错误返回（先压缩）。
 

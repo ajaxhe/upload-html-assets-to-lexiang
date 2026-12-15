@@ -65,7 +65,7 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 
 - WBP 导出的演示 deck 会把素材全塞进 `<script id="assets" type="application/json">{key: "data:image/png;base64,…"}</script>`（145 个键，69.7 MB），页面里 `<img data-asset>`/`<video data-asset data-poster>` 不带 src，
   由水合脚本 `el.src = ASSETS[el.dataset.asset]` 填。另有 3 处直接写在 `src=`/`poster=` 里的 base64。
-- 处理办法：按 `data:(mime);base64,` 全文扫描 → 解码落盘 → 原文替换成相对路径；`data-asset` 有键但缺 src 的元素补上 src/poster（键值表取自同一段 JSON）。
+- 处理办法：按 `data:(mime);base64,` 全文扫描 → 只挑 ≥1MB 的图片/视频解码落盘（小图、音频保持内联，否则会拆出上百个碎文件）→ 原文替换成相对路径；`data-asset` 有键但缺 src 的元素补上 src/poster（键值表取自同一段 JSON）。
   实测 74.95 MB → 2.44 MB，135 张图 + 4 个视频（39 MB）。
 - 这类 deck 还会引用 `/page/page_comm/inject.js`（服务器绝对路径，本地没有）：**不能当本地资源**，否则会被替换成「资源缺失」注释而删掉 script 标签。根路径一律按外链保留。
 - 补齐 src 后，`<video>` 会被正常识别并按 iframe 方案改写；原 `width`/`height` 属性用来决定 iframe 的 aspect-ratio。

@@ -253,6 +253,11 @@ class VideoBlock:
     title_hint: str = ""
     width: int = 0
     height: int = 0
+    style: str = ""  # 原 <video> 的 style：绝对定位/尺寸盒模型要靠它还原，否则 iframe 会跑出幻灯片
+    css_class: str = ""
+    tag_id: str = ""
+    box_width: float = 0.0  # 像素盒子（自身 style 或直接父容器 style 里的 px 宽高）
+    box_height: float = 0.0
 
 
 @dataclass
@@ -301,9 +306,33 @@ def _collect_css_urls(analysis: Analysis, css_text: str, base_dir: Path, offset:
     return found
 
 
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+              "meta", "param", "source", "track", "wbr"}
+
+
+def _parent_map(tags: list[Tag]) -> dict[int, Tag]:
+    """Map opening tag start offset -> enclosing opening Tag (for wrapper box lookup)."""
+    stack: list[Tag] = []
+    parents: dict[int, Tag] = {}
+    for tag in tags:
+        if tag.closing:
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i].name == tag.name:
+                    del stack[i:]
+                    break
+            continue
+        if stack:
+            parents[tag.start] = stack[-1]
+        if not tag.self_closing and tag.name not in _VOID_TAGS:
+            stack.append(tag)
+    return parents
+
+
 def analyze_html(html_text: str, html_dir: Path) -> Analysis:
     tags, contents = scan_html(html_text)
     analysis = Analysis(resources={}, uses=[], video_blocks=[], css_files={}, js_files={})
+    parents = _parent_map(tags)
+    tag_by_start = {t.start: t for t in tags}
 
     # <style> blocks
     for content in contents:
@@ -350,6 +379,24 @@ def analyze_html(html_text: str, html_dir: Path) -> Analysis:
             attr = attrs.get(dim)
             if attr and attr.value.strip().isdigit():
                 setattr(block, dim, int(attr.value.strip()))
+        style_attr = attrs.get("style")
+        block.style = (style_attr.value if style_attr and style_attr.value else "").strip()
+        class_attr = attrs.get("class")
+        block.css_class = (class_attr.value if class_attr and class_attr.value else "").strip()
+        id_attr = attrs.get("id")
+        block.tag_id = (id_attr.value if id_attr and id_attr.value else "").strip()
+        block.box_width = _style_px(block.style, "width")
+        block.box_height = _style_px(block.style, "height")
+        if not (block.box_width and block.box_height):
+            # 规则：自身 style 的 px 宽高 -> 直接父容器 style 的 px 宽高 -> width/height 属性
+            parent_tag = parents.get(tag.start)
+            if parent_tag is not None:
+                parent_style = {a.name: a for a in parse_attrs(parent_tag)}.get("style")
+                pstyle = parent_style.value if parent_style and parent_style.value else ""
+                block.box_width = block.box_width or _style_px(pstyle, "width")
+                block.box_height = block.box_height or _style_px(pstyle, "height")
+            if not (block.box_width and block.box_height) and block.width and block.height:
+                block.box_width, block.box_height = float(block.width), float(block.height)
         analysis.video_blocks.append(block)
         video_ranges.append((block.start, block.end))
 
@@ -494,18 +541,104 @@ def missing_placeholder(ref: str) -> str:
     )
 
 
-def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 0) -> str:
+# 乐享播放器 .video-container 有 min-height:500px（padding 0 25px 30px）：iframe 高度小于 500px 时
+# 内容不会自适应，播放器 / 进度条 / 播放控制条会被裁掉（小尺寸嵌入的典型症状）。
+# 因此小于该尺寸时，iframe 内部按 >=500px 高、比例与原盒子一致的安全尺寸渲染，再用 CSS 等比缩进原盒子。
+_IFRAME_MIN_HEIGHT = 500.0
+_IFRAME_IDEAL_MIN_WIDTH = 480.0
+_IFRAME_MAX_BASE_WIDTH = 900.0  # 再宽右侧会出现「知识点 / 文稿」面板
+_IFRAME_MIN_BASE_WIDTH = 320.0
+# 播放器 .video-container 的内边距（padding:0 25px 30px）：渲染时把这块白边裁到盒子外面
+_IFRAME_PAD_X = 25.0
+_IFRAME_PAD_BOTTOM = 30.0
+_IFRAME_CONTENT_MIN_H = _IFRAME_MIN_HEIGHT - _IFRAME_PAD_BOTTOM  # 470
+_IFRAME_CONTENT_MAX_W = _IFRAME_MAX_BASE_WIDTH - 2 * _IFRAME_PAD_X  # 850
+_IFRAME_CONTENT_MIN_W = 200.0  # 内容区过窄时退回不裁剪的整体缩放
+
+
+def _style_px(style: str | None, prop: str) -> float:
+    if not style:
+        return 0.0
+    m = re.search(r"(?:^|;)\s*" + prop + r"\s*:\s*([0-9]*\.?[0-9]+)px", style, re.IGNORECASE)
+    return float(m.group(1)) if m else 0.0
+
+
+def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool]:
+    """按原视频盒子的像素尺寸算 iframe 内部渲染规则。
+
+    乐享播放器 .video-container 固定 min-height:500px、padding:0 25px 30px：
+    - 盒子足够大（高 >= 500 且宽 >= 480）：iframe 直接 100% 铺满；
+    - 盒子偏小：iframe 内部按播放器要求的安全尺寸渲染（内容区高 470、宽按盒子比例），
+      再 scale 缩进盒子，并用负向 translate 把左右 25px / 底部 30px 的内边距裁到盒子外；
+    - 盒子特别宽/窄（内容区超出 850px 宽，会触发右侧面板，或过窄）：只整体等比缩进，不裁边。
+    返回 (iframe 的 style, 是否需要 wrapper overflow:hidden)。
+    """
+    if not (box_width and box_height) or (box_height >= _IFRAME_MIN_HEIGHT and box_width >= _IFRAME_IDEAL_MIN_WIDTH):
+        return "display:block;width:100%;height:100%;border:0;", False
+    aspect = box_width / box_height
+    content_h = _IFRAME_CONTENT_MIN_H
+    content_w = content_h * aspect
+    if _IFRAME_CONTENT_MIN_W <= content_w <= _IFRAME_CONTENT_MAX_W:
+        base_w = content_w + 2 * _IFRAME_PAD_X
+        base_h = content_h + _IFRAME_PAD_BOTTOM
+        scale = box_width / content_w
+        tx = -_IFRAME_PAD_X * scale
+        return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
+                f"transform:translate({tx:.3f}px,0) scale({scale:.5f});transform-origin:0 0;"), True
+    base_h = _IFRAME_MIN_HEIGHT
+    base_w = base_h * aspect
+    if base_w > _IFRAME_MAX_BASE_WIDTH:
+        base_w = _IFRAME_MAX_BASE_WIDTH
+        base_h = base_w / aspect
+    elif base_w < _IFRAME_MIN_BASE_WIDTH:
+        base_w = _IFRAME_MIN_BASE_WIDTH
+        base_h = base_w / aspect
+    scale = box_width / base_w
+    return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
+            f"transform:scale({scale:.5f});transform-origin:0 0;"), True
+
+
+def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 0,
+                       style: str = "", css_class: str = "", tag_id: str = "",
+                       box_width: float = 0.0, box_height: float = 0.0) -> str:
     """Embed the Lexiang video entry via its player-only page
     /pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0.
     The HTML preview runs on *.html-sandbox.lexiang-app.com; a lexiangla.com
-    iframe there carries the viewer's login and plays inline."""
+    iframe there carries the viewer's login and plays inline.
+
+    原 <video> 带 style 时：外层 wrapper 原样沿用该 style（不追加边框/背景），iframe 尺寸规则见
+    _embed_inner_style()；不带 style 但有 width/height 像素盒子时：wrapper 用该像素盒子；
+    都没有时按 width/height 属性兜底一个自适应 iframe。
+    """
+    start_attrs = (
+        f'class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" '
+        'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
+    )
+    if style:
+        classes = f"lx-video-embed-wrap {css_class}".strip()
+        id_attr = f' id="{_esc(tag_id)}"' if tag_id else ""
+        inner_style, clip = _embed_inner_style(box_width, box_height)
+        wrapper_style = style
+        if clip and "overflow" not in wrapper_style:
+            wrapper_style = f"{wrapper_style.rstrip().rstrip(';')};overflow:hidden;"
+        return (
+            f'<div class="{_esc(classes)}"{id_attr} style="{_esc(wrapper_style)}">'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe></div>'
+        )
+    if box_width and box_height:
+        inner_style, clip = _embed_inner_style(box_width, box_height)
+        wrapper_style = f"display:block;width:{box_width:.2f}px;height:{box_height:.2f}px;" + (
+            "overflow:hidden;" if clip else "")
+        return (
+            f'<div class="lx-video-embed-wrap" style="{wrapper_style}">'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe></div>'
+        )
     max_width = f"{max(width, 480)}px" if width else "800px"
     ratio = width / height if width and height and 0.4 <= width / height <= 2.6 else 16 / 10
     aspect = f"{ratio:.4f}".rstrip("0").rstrip(".")
+    # NB: no loading="lazy" — inside a CSS transform:scale() deck Chromium may never load a lazy iframe
     return (
-        # NB: no loading="lazy" — inside a CSS transform:scale() deck Chromium may never load a lazy iframe
-        f'<iframe class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" '
-        'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
+        f'<iframe {start_attrs}'
         f'style="display:block;width:100%;max-width:{max_width};aspect-ratio:{aspect};'
         'border:1px solid #e5e8ec;border-radius:8px;background:#fff;"></iframe>'
     )
@@ -609,7 +742,8 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
         page_url = info.get("kb_url", "")
         if video_embed == "iframe" and page_url:
             snippet = video_iframe_html(info.get("video_embed_url") or page_url, html_mod.unescape(label),
-                                        block.width, block.height)
+                                        block.width, block.height, block.style, block.css_class, block.tag_id,
+                                        block.box_width, block.box_height)
         else:
             poster = mapping.get(block.poster, {}).get("embed_url", "") if block.poster else ""
             snippet = video_card_html(html_mod.unescape(label), page_url, poster)
@@ -640,7 +774,9 @@ MIME_EXT = {
     "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac",
     "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "video/x-m4v": ".m4v",
 }
-INLINE_KINDS = {"image": "image", "audio": "audio", "video": "video"}
+# only bulky media is worth pulling out of the HTML; audio clips and small images stay inline
+INLINE_KINDS = {"image": "image", "video": "video"}
+INLINE_FILE_RE = re.compile(r"^(?:image|video|audio)-\d{2,}\.[A-Za-z0-9]+$")
 ASSETS_SCRIPT_RE = re.compile(r"""<script[^>]*\bid=["']assets["'][^>]*>(.*?)</script>""", re.IGNORECASE | re.DOTALL)
 
 
@@ -666,18 +802,19 @@ def asset_key_map(text: str) -> dict[str, str]:
 def extract_inline_media(
     text: str,
     out_dir: Path,
-    min_bytes: int = 4096,
+    min_bytes: int = 1024 * 1024,
     asset_keys: dict[str, str] | None = None,
 ) -> tuple[str, list[dict]]:
-    """Write every embedded base64 image/audio/video to out_dir and point the HTML at the file.
+    """Write embedded base64 images / videos that reach min_bytes to out_dir.
 
     Returns (new_text, extracted) where extracted items are
     {name, path, kind, mime, size, sha, occurrences}.
-    Small payloads (< min_bytes) stay inline: extracting a 1 KB icon is not worth a round trip.
+    Everything else (audio, other mime types, payloads < min_bytes) stays inline — a deck with
+    hundreds of small images should not turn into hundreds of files and uploads.
     """
     by_sha: dict[str, dict] = {}
     edits: list[tuple[int, int, str]] = []
-    counters = {"image": 0, "audio": 0, "video": 0}
+    counters = {"image": 0, "video": 0}
     for match in INLINE_DATA_RE.finditer(text):
         mime = match.group("mime").lower()
         kind = INLINE_KINDS.get(mime.split("/", 1)[0], "")
@@ -744,4 +881,21 @@ def _inject_asset_refs(text: str, keys: dict[str, str], base_dir: Path | None = 
     for start, end, insert in sorted(edits, key=lambda e: e[0], reverse=True):
         text = text[:start] + insert + text[end:]
     return text
+
+
+
+def cleanup_inline_dir(out_dir: Path, extracted: list[dict]) -> int:
+    """Remove files left by a previous run (image-01.png … video-04.mp4) that are no longer used."""
+    if not out_dir.exists():
+        return 0
+    keep = {item["name"] for item in extracted}
+    removed = 0
+    for path in out_dir.iterdir():
+        if path.is_file() and INLINE_FILE_RE.match(path.name) and path.name not in keep:
+            try:
+                path.unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
 

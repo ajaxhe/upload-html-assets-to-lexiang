@@ -34,8 +34,8 @@ from html_refs import (
     Resource,
     analyze_html,
     apply_rewrites,
+    cleanup_inline_dir,
     extract_inline_media,
-    extract_title,
 )
 from lexiang_client import (
     SKILL_DIR,
@@ -252,7 +252,7 @@ class Uploader:
         source_key = str(html_path.resolve())
         raw = html_path.read_bytes()
         text = raw.decode("utf-8", errors="replace")
-        title = args.name or extract_title(text, html_path)
+        title = args.name or html_path.stem  # 默认用文件名（不含扩展名），与本地文件一一对应
 
         # base64 media embedded in the HTML -> real files next to it, then uploaded separately
         inline_dir: Path | None = None
@@ -262,7 +262,10 @@ class Uploader:
             target = (Path(args.inline_dir).expanduser() if args.inline_dir
                       else html_path.with_name(f"{html_path.stem}_embedded"))
             inline_dir = Path(tempfile.mkdtemp(prefix="lxinline_")) if args.dry_run else target
-            text, extracted = extract_inline_media(text, inline_dir, args.inline_min_kb * 1024)
+            text, extracted = extract_inline_media(text, inline_dir, args.inline_min_mb * 1024 * 1024)
+            pruned = cleanup_inline_dir(inline_dir, extracted) if extracted else []
+            if pruned:
+                self.log(f"  清理上次提取的 {pruned} 个文件")
             if extracted:
                 work_dir = inline_dir
                 self.log(f"  内嵌媒体：{len(extracted)} 个文件写入 {inline_dir}")
@@ -386,7 +389,8 @@ class Uploader:
 
             too_big = len(body) > args.max_html_mb * 1024 * 1024
             record = {
-                **base, "status": "degraded" if (degraded or too_big) else "succeed",
+                **base, "status": "degraded" if degraded else "succeed",
+                "html_size_warning": too_big,
                 **inline_info,
                 "entry_id": html_entry_id, "page_url": entry_page_url(self.cfg, html_entry_id),
                 "video_embed": args.video_embed, "embed_mode": args.embed_mode,
@@ -422,7 +426,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target-url", help="乐享目标目录 URL（/pages/<id>）")
     p.add_argument("--parent-entry-id", help="目标父节点 entry_id")
     p.add_argument("--entry-id", help="原地更新已有 HTML 条目（/pages/<id>）；不加则新建")
-    p.add_argument("--name", help="条目标题（默认取 <title>）")
+    p.add_argument("--name", help="条目标题（默认取 HTML 文件名，不含扩展名）")
     p.add_argument("--profile", help="凭证 profile（config/<name>/config.json）")
     p.add_argument("--config-file", help="配置文件路径")
     p.add_argument("--mcp-base-url", help="临时覆盖 MCP 地址")
@@ -437,8 +441,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-extract-inline", dest="extract_inline", action="store_false",
                    help="保留内嵌 base64，不做提取（文件会很大，通常不建议）")
     p.add_argument("--inline-dir", help="内嵌媒体提取目录（默认源文件旁的 <文件名>_embedded/）")
-    p.add_argument("--inline-min-kb", type=int, default=4,
-                   help="只提取大于该体积（KB）的内嵌媒体，更小的保持内联（默认 4）")
+    p.add_argument("--inline-min-mb", type=float, default=1.0,
+                   help="只提取不小于该体积（MB）的内嵌图片/视频，更小的保持内联（默认 1）")
     p.add_argument("--max-html-mb", type=int, default=10,
                    help="上传的 HTML 超过该体积（MB）时在结果里告警（默认 10）")
     p.add_argument("--prune", action="store_true", help="删除资源目录里未被当前 HTML 引用的旧条目（含旧版分类子目录）")
