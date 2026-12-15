@@ -5,13 +5,13 @@ description: >-
   to a Tencent Lexiang knowledge base as ONE previewable .html entry, without the
   20MB ZIP-bundle limit. Images & audio go to the Lexiang assets API (inline
   https://lexiangla.com/assets/<id> links); videos become real Lexiang video
-  entries embedded via <iframe> (play inline in the HTML preview); other files
+  entries embedded via the player-only <iframe> page /pages/<id>/iframe (play inline in the HTML preview); other files
   (pdf/zip/...) become KB file entries the links point to; local CSS/JS are
   inlined. All referenced files live in ONE child folder of the HTML entry
   (引用资源, no per-type sub folders). Use when an HTML with local
   media exceeds the 20MB bundle limit or the media should live in the KB.
   将引用本地图片/音频/视频/附件的 HTML 上传乐享：资源先传乐享、改写引用、单文件上传 HTML；
-  视频以乐享视频条目 iframe 内嵌、页内可播；引用文件统一放在 HTML 条目下的一个子目录。
+  视频以乐享视频条目的纯播放器 iframe 内嵌、页内可播；引用文件统一放在 HTML 条目下的一个子目录。
 ---
 
 # upload-html-assets-to-lexiang
@@ -30,7 +30,7 @@ description: >-
 |---|---|---|---|
 | 图片 png/jpg/jpeg/gif（webp/svg/bmp… 先 `sips`/`ffmpeg` 转 png） | OpenAPI 素材 `POST /cgi-bin/v1/assets` | `https://lexiangla.com/assets/<asset_id>`（`--embed-mode public` 用公网 CDN） | ✅ 内联显示 |
 | 音频 mp3/wav/ogg（m4a/aac… 先转 mp3） | 同上（type=audio） | 同上 | ✅ `<audio>` 可播 |
-| 视频 mp4/mov/webm… | 乐享**视频条目**（`file_apply_upload` → VOD 通道） | 整个 `<video>` 换成 `<iframe src="lexiangla.com/pages/<视频条目>">` | ✅ 页内乐享播放器可播（`--video-embed card` 改为链接卡片） |
+| 视频 mp4/mov/webm… | 乐享**视频条目**（`file_apply_upload` → VOD 通道） | 整个 `<video>` 换成 `<iframe src="lexiangla.com/pages/<视频条目>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0">`（纯播放器嵌入页） | ✅ 页内乐享播放器可播（`--video-embed card` 改为链接卡片） |
 | 其他文件 pdf/zip/docx…（`<a href>`、`<object>`、`<embed>`） | 乐享文件条目 | 条目页 `https://lexiangla.com/pages/<entry_id>` | ✅ 点击跳转预览/下载 |
 | 本地 CSS / JS | — | 内联为 `<style>` / `<script>`（其中的 `url()` 照常转素材） | ✅ |
 | `srcset` / 行内 `style` / `<style>` 里的 `url()`、`<link rel=icon>` | 素材 | 素材 URL | ✅ |
@@ -39,7 +39,7 @@ description: >-
 
 要点（证据见 `references/lexiang-api-notes.md`）：
 - `<img>/<audio>` **只能**用素材链接；`/pages/<id>` 条目页链接放进 `<img src>` 会裂图。
-- 乐享 HTML 预览跑在 `*.html-sandbox.lexiang-app.com` 沙箱 iframe 里：带登录态的 `lexiangla.com` 素材与 iframe 能加载，脚本 `fetch` 乐享接口不行（跨域）——所以视频用 iframe 嵌条目页，而不是取签名直链。
+- 乐享 HTML 预览跑在 `*.html-sandbox.lexiang-app.com` 沙箱 iframe 里：带登录态的 `lexiangla.com` 素材与 iframe 能加载，脚本 `fetch` 乐享接口不行（跨域）——所以视频用 iframe 嵌乐享的嵌入页 `/pages/<id>/iframe?ui_*=0`（隐藏顶栏/AI 面板/页脚/空间侧栏，播放器自己签名），而不是取签名直链。
 - 视频/音频条目的 `status` 可能是 `failed / video_content_empty`，GIF 文件条目可能是 `failed / extension_not_support`：实测**都能正常播放/预览**（视频条目侧栏同时显示「AI未能识别到语音内容」，推断该状态反映的是 AI 内容解析，不是转码）。判断能否播放以页面实测为准，别只看 status。
 
 ## 乐享侧目录结构
@@ -60,7 +60,7 @@ description: >-
 1. 凭证：MCP `lxmcp_` token（条目/上传）+ OpenAPI AppKey/AppSecret（**素材管理**权限）。配置 `config/<profile>/config.json`（默认 `default`，0600，已 gitignore）；缺省回退 `~/.lexiang/openapi.json`（须同 `company_from`）与 `../upload-html-to-lexiang/config/<profile>/config.json`。
 2. 不改源文件：改写结果写到同目录 `<stem>.lexiang.html`（`--output-html` 指定，`--in-place` 才覆盖源）；目录批量模式跳过 `*.lexiang.html`。
 3. 默认新建条目；**更新已有条目必须 `--entry-id`**，否则同目录堆同名条目。更新时复用 HTML 条目下已有的资源目录（旧默认名「引用资源（请勿删除）」的目录会自动改名为当前名）。
-4. 幂等：manifest（`manifests/html-media-import.json`）按 HTML+资源+内联 CSS/JS+选项算 hash，未变更跳过（`--force` 强制）；素材按 `sha|kind` 全局缓存；目录里的条目按 sha 复用（须仍在当前资源目录下）。
+4. 幂等：HTML 条目在乐享被删掉后，下次运行会自动重新新建，不会误判为跳过。manifest（`manifests/html-media-import.json`）按 HTML+资源+内联 CSS/JS+选项算 hash，未变更跳过（`--force` 强制）；素材按 `sha|kind` 全局缓存；目录里的条目按 sha 复用（须仍在当前资源目录下）。
 5. 资源目录里不再被引用的旧条目只在结果 `stale_entries` 里列出；加 `--prune` 才删除（含旧版「图片/音频/视频/其他文件」分类子目录）。
 6. `--json` 时 stdout 只有 JSON，进度走 stderr；单文件异常不中断批量。凭证与 manifest 不入库、不打印。
 
@@ -92,7 +92,7 @@ python3 $SKILL/html_media_upload.py ./html-dir --parent-entry-id <目录id> --js
 
 ## 限制（如实告知用户）
 
-- 视频 iframe 显示的是完整乐享条目页（带标题栏与 AI 知识点侧栏，不是纯播放器；默认最大宽 860px，原 `<video width>` 会作为最大宽度参考，最小 560px）；把 `.lexiang.html` 拿到乐享站外打开时 iframe/素材需登录，站外场景用 `--video-embed card --embed-mode public`。
+- 视频 iframe 宽度较窄时（默认最大 800px，原 `<video width>` 作参考、最小 480px）只显示播放器；单独在很宽的窗口打开嵌入页时，右侧仍会出现「知识点/文稿」面板（`ui_ai_panel=0` 不隐藏它，2026-12-15 实测）。把 `.lexiang.html` 拿到乐享站外打开时 iframe/素材需登录，站外场景用 `--video-embed card --embed-mode public`。
 - 素材接口只收 png/jpg/jpeg/gif 与 mp3/wav/ogg，其余格式依赖本机 `sips`/`ffmpeg` 转换，都没有时报错。
 - 单个图片素材的大小上限官方未给，超大图失败会以错误返回（先压缩）。
 

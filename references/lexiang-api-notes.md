@@ -15,7 +15,8 @@ OpenAPI `https://lxapi.lexiangla.com`（AppKey 来自 `~/.lexiang/openapi.json`�
 | `<img src="https://lexiangla.com/pages/<entry_id>">` | ❌ 裂图（返回整页 HTML） |
 | `<audio src="https://lexiangla.com/assets/<asset_id>">` / `public_url` | ✅ 可播 |
 | `<a href="https://lexiangla.com/pages/<entry_id>">` | ✅ 跳转 |
-| `<iframe src="https://lexiangla.com/pages/<视频条目id>?company_from=…">` | ✅ 显示完整条目页，乐享播放器页内可播（600×420 与 100%/16:10 都实测可用） |
+| `<iframe src="https://lexiangla.com/pages/<视频条目id>?company_from=…">` | ✅ 可播，但显示完整条目页（标题栏、AI 侧栏） |
+| `<iframe src="https://lexiangla.com/pages/<视频条目id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0&company_from=…">` | ✅ **采用**：乐享嵌入专用页（来自乐享同事林书径），去掉顶栏/页脚/空间侧栏；800px 宽、16:10 时只剩播放器并可播。窗口很宽时右侧仍会出现「知识点/文稿」面板。条目已删除时显示「页面不存在」 |
 
 ## 2. 素材接口（图片 / 音频）
 

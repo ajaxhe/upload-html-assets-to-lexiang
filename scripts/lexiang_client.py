@@ -572,6 +572,14 @@ def entry_page_url(cfg: Config, entry_id: str) -> str:
     return f"{cfg.web_base}/pages/{entry_id}?company_from={cfg.company_from}"
 
 
+# Player-only embed page of a KB entry (no top bar / AI panel / footer / space sidebar)
+EMBED_UI_PARAMS = "ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0"
+
+
+def entry_embed_url(cfg: Config, entry_id: str) -> str:
+    return f"{cfg.web_base}/pages/{entry_id}/iframe?{EMBED_UI_PARAMS}&company_from={cfg.company_from}"
+
+
 def parse_lexiang_url(url: str) -> str:
     parts = [p for p in urllib.parse.urlparse(url).path.split("/") if p]
     for i, part in enumerate(parts):

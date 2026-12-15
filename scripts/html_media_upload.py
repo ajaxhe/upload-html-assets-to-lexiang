@@ -48,6 +48,7 @@ from lexiang_client import (
     delete_entry,
     delete_entry_quiet,
     describe_entry,
+    entry_embed_url,
     entry_page_url,
     list_children,
     move_entry,
@@ -171,7 +172,7 @@ def plan_action(res: Resource, args) -> str:
 
 def compute_hash(raw: bytes, analysis: Analysis, args) -> str:
     h = hashlib.sha256()
-    h.update(f"v3|{args.video_embed}|{args.embed_mode}|{args.no_archive}|{args.subdir_name}|".encode())
+    h.update(f"v4|{args.video_embed}|{args.embed_mode}|{args.no_archive}|{args.subdir_name}|".encode())
     h.update(raw)
     for key in sorted(analysis.resources):
         h.update(key.encode() + b"|" + analysis.resources[key].sha.encode())
@@ -267,7 +268,8 @@ class Uploader:
 
         prev_record = self.manifest.get(source_key) if self.manifest else {}
         if (prev_record and not args.force and prev_record.get("content_hash") == content_hash
-                and (not args.entry_id or prev_record.get("entry_id") == args.entry_id)):
+                and (not args.entry_id or prev_record.get("entry_id") == args.entry_id)
+                and describe_entry(self.client, prev_record.get("entry_id", ""))):  # deleted in Lexiang -> re-upload
             return {**base, "status": "skipped", "entry_id": prev_record.get("entry_id", ""),
                     "page_url": prev_record.get("page_url", ""), "message": "内容未变更，跳过上传（幂等）"}
         previous = {r["sha"]: r for r in prev_record.get("resources", []) or [] if r.get("sha")}
@@ -307,6 +309,9 @@ class Uploader:
                         row["note"] = res.asset["note"]
                 if res.kb_entry:
                     info["kb_url"] = entry_page_url(self.cfg, res.kb_entry["id"])
+                    if res.kind == "video":
+                        info["video_embed_url"] = entry_embed_url(self.cfg, res.kb_entry["id"])
+                        row["video_embed_url"] = info["video_embed_url"]
                     row.update({"kb_entry_id": res.kb_entry["id"], "kb_url": info["kb_url"],
                                 "kb_entry_type": res.kb_entry.get("entry_type", "")})
                 if res.missing:

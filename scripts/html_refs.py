@@ -483,13 +483,14 @@ def missing_placeholder(ref: str) -> str:
     )
 
 
-def video_iframe_html(page_url: str, label: str, width: int = 0) -> str:
-    """Embed the Lexiang video entry page. The HTML preview runs on
-    *.html-sandbox.lexiang-app.com; a lexiangla.com iframe there carries the
-    viewer's login and shows the native player (verified 2026-12-14)."""
-    max_width = f"{max(width, 560)}px" if width else "860px"
+def video_iframe_html(embed_url: str, label: str, width: int = 0) -> str:
+    """Embed the Lexiang video entry via its player-only page
+    /pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0.
+    The HTML preview runs on *.html-sandbox.lexiang-app.com; a lexiangla.com
+    iframe there carries the viewer's login and plays inline."""
+    max_width = f"{max(width, 480)}px" if width else "800px"
     return (
-        f'<iframe class="lx-video-embed" src="{_esc(page_url)}" title="{_esc(label)}" loading="lazy" '
+        f'<iframe class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" loading="lazy" '
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
         f'style="display:block;width:100%;max-width:{max_width};aspect-ratio:16/10;'
         'border:1px solid #e5e8ec;border-radius:8px;background:#fff;"></iframe>'
@@ -593,7 +594,7 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
         label = block.title_hint or (Path(info["path"]).name if info.get("path") else "") or "视频"
         page_url = info.get("kb_url", "")
         if video_embed == "iframe" and page_url:
-            snippet = video_iframe_html(page_url, html_mod.unescape(label), block.width)
+            snippet = video_iframe_html(info.get("video_embed_url") or page_url, html_mod.unescape(label), block.width)
         else:
             poster = mapping.get(block.poster, {}).get("embed_url", "") if block.poster else ""
             snippet = video_card_html(html_mod.unescape(label), page_url, poster)
