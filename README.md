@@ -4,7 +4,7 @@
 
 默认**只用 MCP**（条目/文件上传），**不依赖 OpenAPI 素材接口**；只有「HTML + 图片压缩后 ZIP 仍超过 20MB」时才会用到 OpenAPI 素材接口，并在那一步提示配置凭证。
 
-> 版本 0.4.0 · 适用于乐享公有云（`lexiangla.com`）
+> 版本 0.4.1 · 适用于乐享公有云（`lexiangla.com`）
 
 ---
 
@@ -15,7 +15,7 @@
 1. **单个 HTML ≤ 10MB 且无本地引用** → 直接上传 HTML（raw）
    - 单个 HTML 有本地相对引用（如 `assets/a.png`）时不能直传，先尝试 ZIP 打包
 2. **目录且 HTML ≤ 10MB、整目录 ZIP ≤ 20MB** → 整目录打 ZIP（主 HTML 改名 `index.html`）上传
-3. **HTML > 10MB（或 ZIP > 20MB）** → 把内嵌 base64 的 **图片（≥1MB）、全部视频、全部 PDF/Office 附件** 提取成本地文件；若 HTML 还 > 10MB，自动逐档调低图片阈值继续提取（**下限 0.25MB**，再低会把大量 icon 图拆出来）
+3. **HTML > 10MB（或 ZIP > 20MB）** → 把内嵌 base64 的 **图片（≥1MB）、全部视频、全部 PDF/Office 附件** 提取成本地文件；若 HTML 还 > 10MB，自动逐档调低图片阈值继续提取（**下限 0.125MB**，再低会把大量 icon 图拆出来）
 4. **处理后 HTML ≤ 10MB**：
    - 整个 ZIP（HTML + 全部资源）≤ 20MB → **ZIP 上传**
    - 否则只把 **HTML + 图片/CSS/JS** 打 ZIP；**视频**单独传乐享视频条目，用 **iframe** 嵌入回 HTML；**PDF/Office** 传文件条目，用**链接引用**。ZIP ≤ 20MB → 上传
@@ -89,14 +89,14 @@ python3 $SKILL/html_media_upload.py 报告.html --entry-id <HTML条目id> --json
 
 - **视频**：无条件提取（后续可单独传乐享视频条目 iframe 嵌入）
 - **PDF / Office 附件**：无条件提取（后续单独传乐享文件条目，链接引用）
-- **图片**：默认只提取 ≥ 1MB 的（`--inline-min-mb`）；**HTML 提取后仍 > 10MB 时自动逐档降低阈值**（1 → 0.5 → 0.25），**下限 0.25MB**，到下限仍超 10MB 就如实报 `HTML_TOO_LARGE`（再小的多是 icon，拆出来收益低、文件数爆炸）
+- **图片**：默认只提取 ≥ 1MB 的（`--inline-min-mb`）；**HTML 提取后仍 > 10MB 时自动逐档降低阈值**（1 → 0.5 → 0.25 → 0.125），**下限 0.125MB**，到下限仍超 10MB 就如实报 `HTML_TOO_LARGE`（再小的多是 icon，拆出来收益低、文件数爆炸）
 - 音频、字体等其它类型保持内联不动
 
 ```
 WorkBuddy方案.html              71.5 MB
 WorkBuddy方案_embedded/          ← 自动生成
 ├── video-01…04.mp4              4 个视频（全部提取）
-├── image-01…25.png              25 张图（阈值按需下调，最低 0.25MB）
+├── image-01…25.png              25 张图（阈值按需下调，最低 0.125MB）
 └── file-01.pdf                  内嵌的 PDF 附件
 ```
 
@@ -164,7 +164,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 | `--name` | 条目标题（默认取 HTML 文件名；`index.html` 时取所在目录名） |
 | `--max-html-mb` | 单个 HTML 上限，默认 10 |
 | `--max-zip-mb` | ZIP bundle 上限，默认 20 |
-| `--inline-min-mb` | 内嵌图片提取阈值，默认 1（HTML 仍超 10MB 时会自动再降，下限 0.25） |
+| `--inline-min-mb` | 内嵌图片提取阈值，默认 1（HTML 仍超 10MB 时会自动再降，下限 0.125） |
 | `--image-subdir-name` | 步骤6 图片副本的子目录名，默认「图片」（挂在 HTML 条目下） |
 | `--no-compress-images` | 跳过图片压缩，ZIP 超 20MB 直接进步骤6 |
 | `--no-extract-inline` | 不提取内嵌 base64（HTML 超 10MB 通常只能报不支持） |

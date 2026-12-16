@@ -24,7 +24,7 @@ HTML（单文件或目录）上传乐享的**体积自适应策略**：**默认�
 | 1 | 单个 HTML ≤ 10MB 且无本地引用 | **直传 HTML**（raw） | ❌ |
 | 1' | 单个 HTML ≤ 10MB 但有本地相对引用 | 走 ZIP 打包（html + 引用文件，≤20MB → 步骤2，超了走下面的拆分流程） | ❌ |
 | 2 | 目录，入口 HTML ≤ 10MB，**整目录** ZIP ≤ 20MB | **ZIP bundle 上传**（整目录打包，主 HTML 改名 `index.html`） | ❌ |
-| 3 | HTML > 10MB（或 ZIP > 20MB） | 把内嵌 base64 的**图片（≥1MB）**、**全部视频**、**全部 PDF/Office 附件**提取成本地文件；若 HTML 仍 > 10MB，自动逐档降低图片阈值（下限 **0.25MB**，再低会把大量 icon 图都拆出来）继续提取 | ❌ |
+| 3 | HTML > 10MB（或 ZIP > 20MB） | 把内嵌 base64 的**图片（≥1MB）**、**全部视频**、**全部 PDF/Office 附件**提取成本地文件；若 HTML 仍 > 10MB，自动逐档降低图片阈值（下限 **0.125MB**，再低会把大量 icon 图都拆出来）继续提取 | ❌ |
 | 4a | 步骤3 后 HTML ≤ 10MB 且 ZIP（HTML+全部资源）≤ 20MB | **ZIP bundle 上传** | ❌ |
 | 4b | HTML ≤ 10MB 但 ZIP > 20MB | 只把 **HTML + 图片/CSS/JS 等**打进 ZIP（≤20MB 时上传）；**视频**单独传乐享视频条目并改写为 iframe 嵌入，**PDF/Office 附件**传乐享文件条目并改写为引用链接 | ❌ |
 | 5 | 4b 的 ZIP 仍 > 20MB | **压缩图片**（同格式，`sips`/`ffmpeg`，逐档降质量/尺寸）；压后 ≤20MB → ZIP 上传 | ❌ |
@@ -52,7 +52,7 @@ HTML（单文件或目录）上传乐享的**体积自适应策略**：**默认�
 | `srcset` / `poster` / `style="url()"` / `<style>` `url()` / `<link rel=icon>` / `<object>` / `<embed>` | 随分析识别处理 | 同左 | ✅ |
 | 外链 http(s) / `data:` / `#` | 不动 | 不动 | — |
 | 本地文件缺失 | 不改写，结果里 `missing_resources` 列出 | 红框占位 `[资源缺失：xxx]` | 提示 |
-| **内嵌 base64 媒体**（`src="data:..."` / `<script id="assets">` 水合） | 小于阈值不提取，保持内联 | 视频、PDF/Office 附件**无条件提取**；图片 ≥ `--inline-min-mb`（默认1MB）提取，HTML 仍超10MB 时自动降低阈值（下限 0.25MB） | 同左 |
+| **内嵌 base64 媒体**（`src="data:..."` / `<script id="assets">` 水合） | 小于阈值不提取，保持内联 | 视频、PDF/Office 附件**无条件提取**；图片 ≥ `--inline-min-mb`（默认1MB）提取，HTML 仍超10MB 时自动降低阈值（下限 0.125MB） | 同左 |
 
 要点（证据见 `references/lexiang-api-notes.md`）：
 - 视频 iframe 之所以可行：`/pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0` 是纯播放器嵌入页，播放器自己签名；乐享 HTML 预览在 `*.html-sandbox.lexiang-app.com` 沙箱里，带登录态能加载。播放器 `.video-container` 有 `min-height:500px`、`padding:0 25px 30px`，原 `<video>` 盒子小时按 `_embed_inner_style()` 规则等比缩放并裁掉白边（原 style 放 wrapper，不追加边框/背景）。
@@ -95,7 +95,7 @@ python3 $SKILL/html_media_upload.py report.html --target-url "https://lexiangla.
 python3 $SKILL/html_media_upload.py report.html --entry-id <条目id> --prune --json   # 原地更新 + 清理旧资源
 ```
 
-其他开关：`--max-html-mb`（10）、`--max-zip-mb`（20）、`--inline-min-mb`（1，自动下调下限 0.25）、`--image-subdir-name`（图片，步骤6）、`--no-compress-images`、`--no-extract-inline`、`--video-embed card`、`--embed-mode public`、`--subdir-name`、`--name`、`--profile`、`--config-file`、`--mcp-base-url`、`--output-html`、`--in-place`、`--force`、`--no-incremental`、`--manifest-path`、`--no-archive`（已废弃无效果）。
+其他开关：`--max-html-mb`（10）、`--max-zip-mb`（20）、`--inline-min-mb`（1，自动下调下限 0.125）、`--image-subdir-name`（图片，步骤6）、`--no-compress-images`、`--no-extract-inline`、`--video-embed card`、`--embed-mode public`、`--subdir-name`、`--name`、`--profile`、`--config-file`、`--mcp-base-url`、`--output-html`、`--in-place`、`--force`、`--no-incremental`、`--manifest-path`、`--no-archive`（已废弃无效果）。
 
 ## 输出（关键字段）
 
@@ -127,7 +127,7 @@ python3 $SKILL/html_media_upload.py report.html --entry-id <条目id> --prune --
 
 - 单个 HTML 剥离视频/图片/附件后仍 >10MB：不支持，直接报错，不会硬传。
 - ZIP 上限 20MB 是乐享后端硬限制；压缩只做**同格式**降质量/缩尺寸（sips 优先，其次 ffmpeg），png 不支持转 jpg（避免改扩展名破坏 CSS 引用）；无 sips/ffmpeg 时跳过压缩直接进入步骤6。
-- 提取阈值会"自适应下调"：HTML 超 10MB 且降低到 1MB 以下仍有大量内嵌图片时，会继续提取更大的剩余图片直到 HTML ≤10MB；**下限 0.25MB**（再小的多为 icon，拆出来文件数爆炸且收益低），到下限仍超 10MB 就如实报 `HTML_TOO_LARGE`，不再继续拆小图。
+- 提取阈值会"自适应下调"：HTML 超 10MB 且降低到 1MB 以下仍有大量内嵌图片时，会继续提取更大的剩余图片直到 HTML ≤10MB；**下限 0.125MB**（再小的多为 icon，拆出来文件数爆炸且收益低），到下限仍超 10MB 就如实报 `HTML_TOO_LARGE`，不再继续拆小图。
 - 步骤6 要求 OpenAPI 凭证（素材管理权限）；只支持 png/jpg/jpeg/gif 与 mp3/wav/ogg，其它格式依赖 sips/ffmpeg 转换。
 - 视频 iframe 布局细节同 0.3.0（小盒子缩放、裁播放器白边、原 style 放 wrapper 不加边框/背景）；站外打开需 `--video-embed card --embed-mode public`。
 - 资源文件位于 HTML 所在目录之外（如 `../shared/a.png`）时无法保持相对路径打进 ZIP，会报错提示移到同目录。

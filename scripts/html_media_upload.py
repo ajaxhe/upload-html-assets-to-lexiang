@@ -85,7 +85,7 @@ DEFAULT_MAX_HTML_MB = 10
 DEFAULT_MAX_ZIP_MB = 20
 DEFAULT_INLINE_MIN_MB = 1.0
 # 图片阈值自动下调的下限：再低会把大量 icon 图都拆出来，文件数爆炸
-INLINE_IMAGE_FLOOR_MB = 0.25
+INLINE_IMAGE_FLOOR_MB = 0.125
 IMAGE_COMPRESS_EXTS = {".jpg", ".jpeg", ".png"}
 # 逐档压缩：每次都从原图重压（避免代际失真），ZIP 达标即停
 COMPRESS_TIERS = (
@@ -1114,7 +1114,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="不提取内嵌 base64（HTML 超 10MB 时通常只能报不支持）")
     p.add_argument("--inline-dir", help="内嵌媒体提取目录（默认源文件旁的 <文件名>_embedded/，须在 HTML 所在目录内）")
     p.add_argument("--inline-min-mb", type=float, default=DEFAULT_INLINE_MIN_MB,
-                   help="只提取不小于该体积（MB）的内嵌图片；更小的保持内联（视频、PDF/Office 附件始终提取；默认 1；HTML 超限时自动下调，下限 0.25）")
+                   help="只提取不小于该体积（MB）的内嵌图片；更小的保持内联（视频、PDF/Office 附件始终提取；默认 1；HTML 超限时自动下调，下限 0.125）")
     p.add_argument("--max-html-mb", type=int, default=DEFAULT_MAX_HTML_MB,
                    help="单个 HTML 体积上限（MB，默认 10）；超限触发剥离，处理后仍超限则报不支持")
     p.add_argument("--max-zip-mb", type=int, default=DEFAULT_MAX_ZIP_MB,
