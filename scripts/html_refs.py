@@ -28,6 +28,18 @@ IMAGE_CONVERT_EXTS = {".webp", ".bmp", ".svg", ".tif", ".tiff", ".ico", ".avif",
 AUDIO_ASSET_EXTS = {".mp3", ".wav", ".ogg"}
 AUDIO_CONVERT_EXTS = {".m4a", ".aac", ".flac", ".opus", ".wma", ".amr"}
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".m4v", ".ogv", ".avi", ".mkv", ".wmv", ".flv"}
+# 附件类：体积大且不适合内联在 HTML / ZIP 里的 PDF、Office 文档
+ATTACHMENT_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+                   ".wps", ".et", ".dps", ".rtf", ".odt", ".ods", ".odp"}
+ATTACHMENT_MIMES = {
+    "application/pdf", "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+    "application/rtf", "application/vnd.ms-works",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.text", "application/vnd.oasis.opendocument.spreadsheet",
+    "application/vnd.oasis.opendocument.presentation",
+}
 
 REWRITE_MARKER = "<!-- rewritten by upload-html-assets-to-lexiang: local references replaced with Lexiang links -->\n"
 
@@ -690,9 +702,13 @@ def rewrite_css(css_text: str, uses: list[tuple[int, int, str, str]], mapping: d
     return out
 
 
-def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embed: str = "iframe") -> str:
+def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embed: str = "iframe",
+                   inline_local_files: bool = True) -> str:
+    """inline_local_files=False 时保留本地 <link rel=stylesheet> / <script src> 原样（它们作为文件打进 ZIP）。"""
     edits: list[tuple[int, int, str]] = []
     for use in analysis.uses:
+        if not inline_local_files and use.role in ("link_css", "script_src"):
+            continue
         info = mapping.get(use.res_key, {})
         quote = use.attr_quote or '"'
         if use.role == "srcset":
@@ -773,11 +789,32 @@ MIME_EXT = {
     "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
     "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/aac": ".aac", "audio/flac": ".flac",
     "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "video/x-m4v": ".m4v",
+    "application/pdf": ".pdf", "application/msword": ".doc", "application/rtf": ".rtf",
+    "application/vnd.ms-excel": ".xls", "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/vnd.oasis.opendocument.text": ".odt",
+    "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+    "application/vnd.oasis.opendocument.presentation": ".odp",
 }
-# only bulky media is worth pulling out of the HTML; audio clips and small images stay inline
-INLINE_KINDS = {"image": "image", "video": "video"}
-INLINE_FILE_RE = re.compile(r"^(?:image|video|audio)-\d{2,}\.[A-Za-z0-9]+$")
+# 内嵌 base64 媒体落地规则（与体积策略配套）：
+#   - video：无条件提取（占体积最大，且后续可单独传乐享视频条目用 iframe 嵌入）
+#   - pdf / office 附件：无条件提取（可单独传乐享文件条目用链接引用）
+#   - image：只提取不小于 min_bytes 的（小图/图标继续内联，避免切碎）；需要时由调用方降低阈值
+INLINE_PREFIX = {"image": "image", "video": "video", "attachment": "file"}
+INLINE_FILE_RE = re.compile(r"^(?:image|video|audio|file)-\d{2,}\.[A-Za-z0-9]+$")
 ASSETS_SCRIPT_RE = re.compile(r"""<script[^>]*\bid=["']assets["'][^>]*>(.*?)</script>""", re.IGNORECASE | re.DOTALL)
+
+
+def _inline_kind(mime: str) -> str:
+    """base64 data URI 的 mime -> image / video / attachment / ''(保持内联)。"""
+    major = mime.split("/", 1)[0]
+    if major in ("image", "video"):
+        return major
+    if mime in ATTACHMENT_MIMES:
+        return "attachment"
+    return ""
 
 
 def _decode_payload(payload: str) -> bytes:
@@ -804,25 +841,39 @@ def extract_inline_media(
     out_dir: Path,
     min_bytes: int = 1024 * 1024,
     asset_keys: dict[str, str] | None = None,
+    ref_prefix: str = "",
 ) -> tuple[str, list[dict]]:
-    """Write embedded base64 images / videos that reach min_bytes to out_dir.
+    """Extract embedded base64 media to out_dir.
+
+    Rules:
+      - video: always extracted (any size)
+      - pdf / office attachments: always extracted (any size)
+      - image: extracted only when the decoded payload reaches min_bytes
+      - audio / other mime types: stay inline
+    Replaced occurrences point at ``ref_prefix + <file name>`` (relative to the HTML file).
+    Existing files in out_dir (``image-NN.*`` / ``video-NN.*`` / ``file-NN.*``) are never
+    overwritten: numbering continues after the highest index found, so repeated calls
+    (e.g. lowering the image threshold) never collide.
 
     Returns (new_text, extracted) where extracted items are
     {name, path, kind, mime, size, sha, occurrences}.
-    Everything else (audio, other mime types, payloads < min_bytes) stays inline — a deck with
-    hundreds of small images should not turn into hundreds of files and uploads.
     """
     by_sha: dict[str, dict] = {}
     edits: list[tuple[int, int, str]] = []
-    counters = {"image": 0, "video": 0}
+    counters: dict[str, int] = {}
+    if out_dir.exists():
+        for existing in out_dir.iterdir():
+            m = re.match(r"^(image|video|file)-(\d+)\.", existing.name)
+            if m:
+                counters[m.group(1)] = max(counters.get(m.group(1), 0), int(m.group(2)))
     for match in INLINE_DATA_RE.finditer(text):
         mime = match.group("mime").lower()
-        kind = INLINE_KINDS.get(mime.split("/", 1)[0], "")
+        kind = _inline_kind(mime)
         if not kind:
-            continue  # fonts / svg+xml fonts ... keep inline
+            continue  # fonts / audio / unknown mime ... keep inline
         payload = match.group("payload")
         approx = len(re.sub(r"\s+", "", payload)) * 3 // 4
-        if approx < min_bytes:
+        if kind == "image" and approx < min_bytes:
             continue
         try:
             data = _decode_payload(payload)
@@ -833,16 +884,18 @@ def extract_inline_media(
         sha = hashlib.sha256(data).hexdigest()
         item = by_sha.get(sha)
         if item is None:
-            counters[kind] += 1
+            prefix = INLINE_PREFIX[kind]
+            counters[prefix] = counters.get(prefix, 0) + 1
             ext = MIME_EXT.get(mime) or (mimetypes.guess_extension(mime) or ".bin")
-            path = out_dir / f"{kind}-{counters[kind]:02d}{ext}"
+            name = f"{prefix}-{counters[prefix]:02d}{ext}"
+            path = out_dir / name
             out_dir.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            item = {"name": path.name, "path": str(path), "kind": kind, "mime": mime,
+            item = {"name": name, "path": str(path), "kind": kind, "mime": mime,
                     "size": len(data), "sha": sha, "occurrences": 0}
             by_sha[sha] = item
         item["occurrences"] += 1
-        edits.append((match.start(), match.end(), item["name"]))
+        edits.append((match.start(), match.end(), ref_prefix + item["name"]))
     if not edits:
         return text, []
 
