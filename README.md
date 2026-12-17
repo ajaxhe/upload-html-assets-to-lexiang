@@ -166,16 +166,20 @@ WorkBuddy方案_embedded/          ← 自动生成
 | `--max-html-mb` | 单个 HTML 上限，默认 10 |
 | `--max-zip-mb` | ZIP bundle 上限，默认 20 |
 | `--inline-min-mb` | 内嵌图片提取阈值，默认 1（HTML 仍超 10MB 时会自动再降，下限 0.125） |
+| `--inline-dir` | 内嵌媒体提取目录（默认 HTML 旁的 `<文件名>_embedded/`，必须在 HTML 同目录内） |
 | `--image-subdir-name` | 步骤6 图片副本的子目录名，默认「图片」（挂在 HTML 条目下） |
 | `--no-compress-images` | 跳过图片压缩，ZIP 超 20MB 直接进步骤6 |
 | `--no-extract-inline` | 不提取内嵌 base64（HTML 超 10MB 通常只能报不支持） |
 | `--video-embed card` | 视频改为链接卡片，不页内播放 |
 | `--embed-mode public` | 步骤6 素材改用公网 CDN 地址（站外打开场景） |
-| `--prune` | 删除「引用资源」里已不被引用的旧条目 |
+| `--prune` | 删除「引用资源」/「图片」子目录里已不被当前 HTML 引用的旧条目 |
 | `--subdir-name` | 资源目录名（默认「引用资源」） |
 | `--force` | 内容没变也强制重传 |
 | `--output-html` / `--in-place` | 改写后 HTML 写到哪里（默认 `<stem>.lexiang.html`） |
 | `--profile` / `--config-file` | 使用别的账号配置 |
+| `--mcp-base-url` | 临时覆盖 MCP 地址 |
+| `--no-incremental` | 不读写 manifest（不查幂等、不记录状态） |
+| `--manifest-path` | manifest 路径（默认 `manifests/html-media-import.json`） |
 | `--json` | 只输出 JSON |
 | `--no-archive` | 已废弃（不再为图片/音频建目录副本），保留兼容 |
 
@@ -188,7 +192,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 - **默认零 OpenAPI**：只有步骤6 才需要 OpenAPI，且缺凭证时在真正上传任何内容前就失败。
 - **ZIP 必含 `index.html`**：bundle 上传用 `name=<标题>.zip` + `extension=html` 走乐享解包管道（用 `.html` 名会绕过解包、预览坏）。
 - **不改源文件**：改写结果另存 `<stem>.lexiang.html`；目录模式跳过 `*.lexiang.html`、隐藏文件、`*_embedded/`。
-- **幂等**：HTML+资源+选项 hash 未变且条目还在 → `skipped`；旧版 0.3.0 记录因 `PIPELINE_VERSION` 变化会重跑一次；条目被删会自动重传。
+- **幂等**：HTML+资源+选项 hash 未变且条目还在 → `skipped`；改写逻辑升级时通过 `PIPELINE_VERSION`（当前 `v6-video-fullscreen`）让旧记录自动重跑一次；条目被删会自动重传。
 - **视频/附件条目按 sha 复用**：带 `--entry-id` 更新时未变化的视频/附件条目复用，不重复上传。
 - **旧条目只在 `stale_entries` 列出**，加 `--prune` 才删。
 
@@ -206,6 +210,9 @@ WorkBuddy方案_embedded/          ← 自动生成
 **上传后图片裂了？**
 先看 `upload_strategy`：`zip_bundle*` 说明图片在 ZIP 里，检查是不是把 ZIP 内资源删了/改名；`openapi_assets` 说明走了素材，检查 OpenAPI 凭证企业是否与 `company_from` 一致、AppKey 有「素材管理」权限。素材上传遇单图超限会自动压缩重试一次。
 
+**视频播放时点全屏图标没反应 / 想全屏看？**
+乐享预览在沙箱 iframe 里，播放器原生全屏被上层权限策略拦了。skill 已在播放器右下角全屏图标位置盖了透明点击层：点一下切「页面内全屏」（铺满乐享预览区域），再点同一位置（或按 `Esc`）收起；不加额外浮层按钮，视频不重载、播放不中断。需要浏览器级全屏时可单独打开视频条目页。若脚本被禁用，点击层会作为链接新窗口打开视频条目页。
+
 **提示 `HTML_TOO_LARGE`？**
 经过视频/图片/附件剥离后单个 HTML 仍 >10MB（多半是超大内联文本/脚本或太多无法再拆的内容）。拆分 HTML 或精简后再传。
 
@@ -217,6 +224,15 @@ WorkBuddy方案_embedded/          ← 自动生成
 
 **提示 401 / 凭证过期？**
 到 https://lexiangla.com/ai/claw 重新获取 `mcp_token`。
+
+---
+
+## 版本要点
+
+- **0.5.1**：去掉页面内全屏时右上角「退出全屏」浮层，改为再点播放器右下角全屏箭头收起（与现网播放器交互一致）；`PIPELINE_VERSION` 升到 `v6-video-fullscreen`。
+- **0.5.0**：视频 iframe 增加页面内全屏（透明点击层铺满预览视口，Esc 或再点全屏箭头收起，无 JS 时新窗口打开视频条目页）。
+- **0.4.1**：内嵌图片阈值自适应下限由 0.25MB 降到 0.125MB（75MB deck 可默认走 `zip_bundle_split`）。
+- **0.4.0**：默认纯 MCP 的体积自适应策略（直传 HTML / ZIP bundle / 拆分视频附件 / 压缩图片 / 最后才 OpenAPI 素材）；目录模式=一个条目；`openapi_assets` 图片副本存子目录「图片」。
 
 ---
 
@@ -245,4 +261,4 @@ python3 html_media_upload.py <测试.html> --dry-run --json
 python3 html_media_upload.py <测试目录> --dry-run --json
 ```
 
-真实上传后在浏览器检查：图片显示、视频 iframe 可播、附件链接可跳转；只有存在视频/附件单独上传时「引用资源」目录才出现；`openapi_assets` 时 HTML 条目下有「图片」子目录、页面图片走 `assets/<id>`。
+真实上传后在浏览器检查：图片显示、视频 iframe 可播且点右下角全屏图标能铺满预览区/再点收起、附件链接可跳转；只有存在视频/附件单独上传时「引用资源」目录才出现；`openapi_assets` 时 HTML 条目下有「图片」子目录、页面图片走 `assets/<id>`。
