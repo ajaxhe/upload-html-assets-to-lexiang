@@ -45,7 +45,7 @@ HTML（单文件或目录）上传乐享的**体积自适应策略**：**默认�
 |---|---|---|---|
 | 图片（png/jpg/gif，webp/svg 先转换） | 留在 ZIP 内（相对路径） | 拆到 ZIP 的"HTML+图片"包；若仍 >20MB 先压缩；再不行走 OpenAPI 素材 `assets/<id>` | ✅ 显示 |
 | 音频（mp3/wav/ogg） | 留在 ZIP 内 | 留在 ZIP；步骤6 走素材（同图片） | ✅ `<audio>` 可播 |
-| 视频（mp4/mov/webm…） | 留在 ZIP 内 | 传**乐享视频条目** → `<video>` 整块换成播放器 iframe（`--video-embed card` 改为链接卡片） | ✅ 页内可播 |
+| 视频（mp4/mov/webm…） | 留在 ZIP 内 | 传**乐享视频条目** → `<video>` 整块换成播放器 iframe（`--video-embed card` 改为链接卡片） | ✅ 页内可播 + 页面内全屏 |
 | PDF / Office（pdf/doc/docx/xls/xlsx/ppt/pptx…） | 留在 ZIP 内 | 传**乐享文件条目** → `<a href>` 改写为条目页链接 | ✅ 点击预览/下载 |
 | 其它文件（zip、字体等） | 留在 ZIP 内 | 留在 ZIP；步骤6 若剩非图片本地文件则随 HTML 再打一个 ZIP | — |
 | 本地 CSS / JS | 留在 ZIP 内（保持 `<link>`/`<script src>`） | 拆分包保留为文件；步骤6 直接内联进 HTML | ✅ |
@@ -56,6 +56,7 @@ HTML（单文件或目录）上传乐享的**体积自适应策略**：**默认�
 
 要点（证据见 `references/lexiang-api-notes.md`）：
 - 视频 iframe 之所以可行：`/pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0` 是纯播放器嵌入页，播放器自己签名；乐享 HTML 预览在 `*.html-sandbox.lexiang-app.com` 沙箱里，带登录态能加载。播放器 `.video-container` 有 `min-height:500px`、`padding:0 25px 30px`，原 `<video>` 盒子小时按 `_embed_inner_style()` 规则等比缩放并裁掉白边（原 style 放 wrapper，不追加边框/背景）。
+- **页面内全屏**：乐享预览沙箱里播放器自带的全屏按钮点了没反应（嵌套 iframe 的 Fullscreen API 被上层权限策略拒绝，且跨域改不了播放器 DOM）。skill 会在 iframe 右下角原全屏按钮位置盖一个透明点击层（`lx-video-fs-hit`，小盒子按内容缩放比例、大盒子让出播放器 25px/30px 内边距）：点击把 wrapper 切到「页面内全屏」（`position:fixed` 铺满预览视口，视频不重载、播放不中断），右上角出现「退出全屏」或按 Esc 退出；HTML 末尾只注入一份 `#lx-video-fs-style` + `#lx-video-fs-js`。脚本被禁用时点击层本身就是视频条目页链接，会新窗口打开视频（降级）。
 - `<img>/<audio>` 不能用条目页链接（会裂图）；素材直链只有 OpenAPI assets 能给，这正是步骤6 才需要 OpenAPI 的原因。
 - 视频/音频条目状态可能是 `failed / video_content_empty`（AI 没识别到语音），不影响播放；判断以页面实测为准。
 
@@ -129,7 +130,7 @@ python3 $SKILL/html_media_upload.py report.html --entry-id <条目id> --prune --
 - ZIP 上限 20MB 是乐享后端硬限制；压缩只做**同格式**降质量/缩尺寸（sips 优先，其次 ffmpeg），png 不支持转 jpg（避免改扩展名破坏 CSS 引用）；无 sips/ffmpeg 时跳过压缩直接进入步骤6。
 - 提取阈值会"自适应下调"：HTML 超 10MB 且降低到 1MB 以下仍有大量内嵌图片时，会继续提取更大的剩余图片直到 HTML ≤10MB；**下限 0.125MB**（再小的多为 icon，拆出来文件数爆炸且收益低），到下限仍超 10MB 就如实报 `HTML_TOO_LARGE`，不再继续拆小图。
 - 步骤6 要求 OpenAPI 凭证（素材管理权限）；只支持 png/jpg/jpeg/gif 与 mp3/wav/ogg，其它格式依赖 sips/ffmpeg 转换。
-- 视频 iframe 布局细节同 0.3.0（小盒子缩放、裁播放器白边、原 style 放 wrapper 不加边框/背景）；站外打开需 `--video-embed card --embed-mode public`。
+- 视频 iframe 布局细节同 0.3.0（小盒子缩放、裁播放器白边、原 style 放 wrapper 不加边框/背景）；页面内全屏是铺满乐享预览区域（不是浏览器级全屏），浏览器级全屏请单独打开视频条目页；站外打开需 `--video-embed card --embed-mode public`。
 - 资源文件位于 HTML 所在目录之外（如 `../shared/a.png`）时无法保持相对路径打进 ZIP，会报错提示移到同目录。
 
 ## 目录结构

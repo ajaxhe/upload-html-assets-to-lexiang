@@ -7,7 +7,10 @@ a[href] / embed / object ...). apply_rewrites() swaps them for Lexiang URLs.
 <video> handling:
   * a <video> element with at least one local source becomes ONE block that is
     replaced as a whole: an <iframe> of the Lexiang video entry page (default,
-    plays inline inside the Lexiang HTML preview) or a link card (--video-embed card)
+    plays inline inside the Lexiang HTML preview; a transparent hit layer over
+    the player's fullscreen button toggles an in-page "fill preview viewport"
+    fullscreen because the sandboxed preview blocks the native Fullscreen API)
+    or a link card (--video-embed card)
   * a <video> with only external sources is left alone (a local poster is still
     rewritten in place)
 """
@@ -575,7 +578,7 @@ def _style_px(style: str | None, prop: str) -> float:
     return float(m.group(1)) if m else 0.0
 
 
-def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool]:
+def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool, float]:
     """按原视频盒子的像素尺寸算 iframe 内部渲染规则。
 
     乐享播放器 .video-container 固定 min-height:500px、padding:0 25px 30px：
@@ -583,10 +586,10 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool]:
     - 盒子偏小：iframe 内部按播放器要求的安全尺寸渲染（内容区高 470、宽按盒子比例），
       再 scale 缩进盒子，并用负向 translate 把左右 25px / 底部 30px 的内边距裁到盒子外；
     - 盒子特别宽/窄（内容区超出 850px 宽，会触发右侧面板，或过窄）：只整体等比缩进，不裁边。
-    返回 (iframe 的 style, 是否需要 wrapper overflow:hidden)。
+    返回 (iframe 的 style, 是否需要 wrapper overflow:hidden, 内容缩放比例；0 表示未缩放/铺满)。
     """
     if not (box_width and box_height) or (box_height >= _IFRAME_MIN_HEIGHT and box_width >= _IFRAME_IDEAL_MIN_WIDTH):
-        return "display:block;width:100%;height:100%;border:0;", False
+        return "display:block;width:100%;height:100%;border:0;", False, 0.0
     aspect = box_width / box_height
     content_h = _IFRAME_CONTENT_MIN_H
     content_w = content_h * aspect
@@ -596,7 +599,7 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool]:
         scale = box_width / content_w
         tx = -_IFRAME_PAD_X * scale
         return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
-                f"transform:translate({tx:.3f}px,0) scale({scale:.5f});transform-origin:0 0;"), True
+                f"transform:translate({tx:.3f}px,0) scale({scale:.5f});transform-origin:0 0;"), True, scale
     base_h = _IFRAME_MIN_HEIGHT
     base_w = base_h * aspect
     if base_w > _IFRAME_MAX_BASE_WIDTH:
@@ -607,12 +610,101 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool]:
         base_h = base_w / aspect
     scale = box_width / base_w
     return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
-            f"transform:scale({scale:.5f});transform-origin:0 0;"), True
+            f"transform:scale({scale:.5f});transform-origin:0 0;"), True, scale
+
+
+# 乐享预览在沙箱 iframe（*.html-sandbox.lexiang-app.com）里运行，播放器内置的全屏按钮
+# 调用浏览器 Fullscreen API 会被上层沙箱拒绝（点了没反应）。外层无法跨域改播放器 DOM，
+# 所以在原全屏按钮位置盖一个透明点击层：
+#   - 有 JS 时：点击把视频容器切到“页面内全屏”（position:fixed 铺满预览视口），
+#     右上角出现「退出全屏」，Esc 也可退出；播放不中断（不重载 iframe）。
+#   - 无 JS 时：点击层本身就是视频条目页链接，会新窗口打开视频单独播放（降级）。
+_VIDEO_FS_STYLE = """<style id="lx-video-fs-style">
+.lx-video-embed-wrap{position:relative;}
+.lx-video-fs-hit{position:absolute;z-index:2;display:block;background:transparent;border-radius:6px;cursor:pointer;text-decoration:none;-webkit-tap-highlight-color:transparent;transition:background .15s ease,box-shadow .15s ease;}
+.lx-video-fs-hit:hover{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px rgba(255,255,255,.55);}
+.lx-video-fs-close{display:none;}
+.lx-video-embed-wrap.lx-video-expanded{position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;transform:none!important;background:#000!important;overflow:hidden!important;z-index:2147483647!important;border-radius:0!important;}
+.lx-video-embed-wrap.lx-video-expanded > iframe.lx-video-embed{position:static!important;display:block!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;transform:none!important;border:0!important;border-radius:0!important;background:#000!important;}
+.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-hit{display:none!important;}
+.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-close{display:inline-flex;align-items:center;gap:6px;position:absolute;top:16px;right:16px;z-index:3;padding:8px 14px;border:1px solid rgba(255,255,255,.4);border-radius:999px;background:rgba(0,0,0,.65);color:#fff;font:13px/1.2 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;cursor:pointer;}
+.lx-video-fs-close:hover{background:rgba(0,0,0,.85);}
+</style>"""
+
+_VIDEO_FS_SCRIPT = """<script id="lx-video-fs-js">
+(function(){
+  var CLS='lx-video-expanded';
+  function expanded(){ return Array.prototype.slice.call(document.querySelectorAll('.lx-video-embed-wrap.'+CLS)); }
+  function closeAll(except){ expanded().forEach(function(w){ if(w!==except) w.classList.remove(CLS); }); }
+  document.addEventListener('click', function(e){
+    var t=e.target;
+    if(!t || !t.closest) return;
+    var hit=t.closest('.lx-video-fs-hit');
+    if(hit){
+      e.preventDefault();
+      var w=hit.closest('.lx-video-embed-wrap');
+      if(!w) return;
+      var was=w.classList.contains(CLS);
+      closeAll();
+      if(!was) w.classList.add(CLS);
+      return;
+    }
+    if(t.closest('.lx-video-fs-close')){
+      e.preventDefault();
+      var w2=t.closest('.lx-video-embed-wrap');
+      if(w2) w2.classList.remove(CLS);
+    }
+  });
+  document.addEventListener('keydown', function(e){
+    if(e.key==='Escape' || e.keyCode===27) closeAll();
+  });
+})();
+</script>"""
+
+
+def _inject_video_fs_assets(out: str) -> str:
+    add = ""
+    if 'id="lx-video-fs-style"' not in out:
+        add += _VIDEO_FS_STYLE
+    if 'id="lx-video-fs-js"' not in out:
+        add += _VIDEO_FS_SCRIPT
+    if not add:
+        return out
+    bodies = list(re.finditer(r"</body\s*>", out, re.IGNORECASE))
+    if bodies:
+        pos = bodies[-1].start()
+        return out[:pos] + add + out[pos:]
+    return out + add
+
+
+def _fs_hit_geometry(box_width: float, box_height: float, scale: float) -> str:
+    """透明点击层的位置：盖住播放器自带的全屏按钮（不能跨域改播放器，只能盖）。
+    小盒子模式内容铺满 wrapper（内边距已被裁掉）→ 贴 wrapper 右下角并按缩放比例缩小；
+    大盒子模式 iframe 铺满，播放器 .video-container 有 padding:0 25px 30px → 留出这圈边。"""
+    if scale and scale > 0:
+        w = max(20.0, 44.0 * scale)
+        h = max(20.0, 48.0 * scale)
+        return f"right:0;bottom:0;width:{w:.2f}px;height:{h:.2f}px;"
+    return "right:25px;bottom:30px;width:44px;height:48px;"
+
+
+def _video_fs_controls_html(page_url: str, geometry: str) -> tuple[str, str]:
+    title = "全屏播放（Esc 退出）"
+    if page_url:
+        hit = (f'<a class="lx-video-fs-hit" href="{_esc(page_url)}" target="_blank" rel="noopener" '
+               f'aria-label="全屏播放" title="{_esc(title)}" style="{_esc(geometry)}"></a>')
+    else:
+        hit = (f'<button type="button" class="lx-video-fs-hit" aria-label="全屏播放" '
+               f'title="{_esc(title)}" style="{_esc(geometry)}"></button>')
+    close = ('<button type="button" class="lx-video-fs-close" aria-label="退出全屏" '
+             'title="退出全屏（Esc）">✕ 退出全屏</button>')
+    return hit, close
 
 
 def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 0,
                        style: str = "", css_class: str = "", tag_id: str = "",
-                       box_width: float = 0.0, box_height: float = 0.0) -> str:
+                       box_width: float = 0.0, box_height: float = 0.0,
+                       page_url: str = "") -> str:
     """Embed the Lexiang video entry via its player-only page
     /pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0.
     The HTML preview runs on *.html-sandbox.lexiang-app.com; a lexiangla.com
@@ -621,38 +713,43 @@ def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 
     原 <video> 带 style 时：外层 wrapper 原样沿用该 style（不追加边框/背景），iframe 尺寸规则见
     _embed_inner_style()；不带 style 但有 width/height 像素盒子时：wrapper 用该像素盒子；
     都没有时按 width/height 属性兜底一个自适应 iframe。
+    wrapper 右下角额外放了一个透明点击层 + 退出按钮（页面内全屏，见 _VIDEO_FS_STYLE 注释）。
     """
     start_attrs = (
         f'class="lx-video-embed" src="{_esc(embed_url)}" title="{_esc(label)}" '
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
     )
+    inner_style, clip, scale = _embed_inner_style(box_width, box_height)
+    hit, close = _video_fs_controls_html(page_url, _fs_hit_geometry(box_width, box_height, scale))
     if style:
         classes = f"lx-video-embed-wrap {css_class}".strip()
         id_attr = f' id="{_esc(tag_id)}"' if tag_id else ""
-        inner_style, clip = _embed_inner_style(box_width, box_height)
         wrapper_style = style
+        if not re.search(r"(?:^|;)\s*position\s*:", wrapper_style, re.IGNORECASE):
+            wrapper_style = f"{wrapper_style.rstrip().rstrip(';')};position:relative;"
         if clip and "overflow" not in wrapper_style:
             wrapper_style = f"{wrapper_style.rstrip().rstrip(';')};overflow:hidden;"
         return (
             f'<div class="{_esc(classes)}"{id_attr} style="{_esc(wrapper_style)}">'
-            f'<iframe {start_attrs}style="{inner_style}"></iframe></div>'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}{close}</div>'
         )
     if box_width and box_height:
-        inner_style, clip = _embed_inner_style(box_width, box_height)
-        wrapper_style = f"display:block;width:{box_width:.2f}px;height:{box_height:.2f}px;" + (
+        wrapper_style = f"position:relative;display:block;width:{box_width:.2f}px;height:{box_height:.2f}px;" + (
             "overflow:hidden;" if clip else "")
         return (
             f'<div class="lx-video-embed-wrap" style="{wrapper_style}">'
-            f'<iframe {start_attrs}style="{inner_style}"></iframe></div>'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}{close}</div>'
         )
     max_width = f"{max(width, 480)}px" if width else "800px"
     ratio = width / height if width and height and 0.4 <= width / height <= 2.6 else 16 / 10
     aspect = f"{ratio:.4f}".rstrip("0").rstrip(".")
     # NB: no loading="lazy" — inside a CSS transform:scale() deck Chromium may never load a lazy iframe
     return (
+        f'<div class="lx-video-embed-wrap" style="position:relative;width:100%;max-width:{max_width};">'
         f'<iframe {start_attrs}'
-        f'style="display:block;width:100%;max-width:{max_width};aspect-ratio:{aspect};'
+        f'style="display:block;width:100%;aspect-ratio:{aspect};'
         'border:1px solid #e5e8ec;border-radius:8px;background:#fff;"></iframe>'
+        f'{hit}{close}</div>'
     )
 
 
@@ -706,6 +803,7 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
                    inline_local_files: bool = True) -> str:
     """inline_local_files=False 时保留本地 <link rel=stylesheet> / <script src> 原样（它们作为文件打进 ZIP）。"""
     edits: list[tuple[int, int, str]] = []
+    used_video_iframe = False
     for use in analysis.uses:
         if not inline_local_files and use.role in ("link_css", "script_src"):
             continue
@@ -759,7 +857,8 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
         if video_embed == "iframe" and page_url:
             snippet = video_iframe_html(info.get("video_embed_url") or page_url, html_mod.unescape(label),
                                         block.width, block.height, block.style, block.css_class, block.tag_id,
-                                        block.box_width, block.box_height)
+                                        block.box_width, block.box_height, page_url=page_url)
+            used_video_iframe = True
         else:
             poster = mapping.get(block.poster, {}).get("embed_url", "") if block.poster else ""
             snippet = video_card_html(html_mod.unescape(label), page_url, poster)
@@ -775,6 +874,8 @@ def apply_rewrites(html_text: str, analysis: Analysis, mapping: dict, video_embe
         last_start = start
     if edits and REWRITE_MARKER not in out:
         out = REWRITE_MARKER + out
+    if used_video_iframe:
+        out = _inject_video_fs_assets(out)
     return out
 
 # --------------------------------------------------------------------------- #

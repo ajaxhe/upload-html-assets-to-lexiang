@@ -72,3 +72,10 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 - **iframe 不要加 `loading="lazy"`**：deck 常给 `.slide` 套 `transform: translate(-50%,-50%) scale(var(--scale))`，惰性 iframe 在这种容器里可能永远不加载。
 - 嵌入页参数实测（2026-12-15，视频条目）：`ui_page_topbar=0`/`ui_page_footer=0`/`ui_space_sidebar=0` 生效；**`ui_ai_panel=0` 不生效**，另试 `ui_right_panel`/`ui_ai_sidebar`/`ui_transcript_panel`/`ui_panel` 也都无效。窄 iframe（约 ≤ 800px）里面板会自动收起，所以嵌入场景影响不大，直接开宽窗口才会看到「知识点/文稿」。
 - 这次 4 个视频条目 `status=finished`（此前样例是 `failed/video_content_empty`），嵌入页里点播放正常（0:10/1:12）。再次说明 status 不等于能否播放。
+
+## 8. 视频嵌入页的全屏按钮（2026-12-17）
+
+- 预览沙箱里播放器控制条自带的全屏按钮点了没反应：嵌套 iframe 调 Fullscreen API 被上层权限策略拒绝（我们的 iframe 已带 `allow="autoplay; fullscreen; picture-in-picture" allowfullscreen` 也没用），且跨域无法改播放器 DOM 隐藏它。
+- 可行方案（0.5.0）：在 iframe 右下角原全屏按钮位置盖一个透明 `<a class="lx-video-fs-hit">`（小盒子按内容缩放比例算尺寸/贴 wrapper 右下角；大盒子 iframe 铺满时让出 `.video-container` 的 `right:25px;bottom:30px;width:44px;height:48px`）。
+  点击（JS 捕获）给 wrapper 加 `.lx-video-expanded`：`position:fixed; inset:0; width:100vw; height:100vh; z-index:2147483647` 铺满预览视口，iframe 重置 `transform:none; width:100%; height:100%`；右上角显示「退出全屏」按钮，Esc 退出；只改 CSS 类不重载 iframe，播放不中断。
+- 实测（2026-12-17，乐享预览）：内联 `<script>` 正常执行；`position:fixed` 能正常铺满预览区域（当前导出 deck 的 `.slide` 是 `position:relative; overflow:clip` 但无 transform，fixed 不受 overflow 裁剪）；展开后视频铺满预览区且不出现右侧「知识点/文稿」面板（预览区宽度约 900–1100px）。无 JS 时点击层就是视频条目页链接（`target="_blank"`）作为降级。

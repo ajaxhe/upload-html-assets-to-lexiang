@@ -4,7 +4,7 @@
 
 默认**只用 MCP**（条目/文件上传），**不依赖 OpenAPI 素材接口**；只有「HTML + 图片压缩后 ZIP 仍超过 20MB」时才会用到 OpenAPI 素材接口，并在那一步提示配置凭证。
 
-> 版本 0.4.1 · 适用于乐享公有云（`lexiangla.com`）
+> 版本 0.5.0 · 适用于乐享公有云（`lexiangla.com`）
 
 ---
 
@@ -112,7 +112,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 |---|---|---|---|
 | 图片 png/jpg/gif（webp/svg… 先转换） | 留在 ZIP 内，相对路径 | 进「HTML+图片」ZIP；仍超则压缩；再不行走 OpenAPI 素材 `assets/<id>` | ✅ 显示 |
 | 音频 mp3/wav/ogg | 留在 ZIP 内 | 留在 ZIP；步骤6 走素材 | ✅ `<audio>` 可播 |
-| 视频 mp4/mov/webm… | 留在 ZIP 内，浏览器原生播放 | 传**视频条目** → `<video>` 整块换成纯播放器 iframe | ✅ 页内可播 |
+| 视频 mp4/mov/webm… | 留在 ZIP 内，浏览器原生播放 | 传**视频条目** → `<video>` 整块换成纯播放器 iframe | ✅ 页内可播 + 页面内全屏 |
 | PDF / Office 文档 | 留在 ZIP 内 | 传**文件条目** → `<a href>` 改成条目页链接 | ✅ 点击预览/下载 |
 | 其它（zip、字体…） | 留在 ZIP 内 | 留在 ZIP；步骤6 若还有非图片本地文件，随 HTML 再打一个 ZIP | — |
 | 本地 CSS / JS | 留在 ZIP 内（保留 `<link>`/`<script src>`） | 拆分包保留为文件；步骤6 内联进 HTML | ✅ |
@@ -131,6 +131,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 
 - 原 `<video>` 有内联 `style`（如绝对定位幻灯片）→ 外层 wrapper 原样沿用该 style（不追加边框/背景）。
 - 乐享播放器 `.video-container` 有 `min-height:500px`、`padding:0 25px 30px`：小盒子时 iframe 按 500px 高同比例渲染再 `transform: scale()` 缩进盒子，并用负向平移 + wrapper `overflow:hidden` 裁掉白边。
+- **全屏**：乐享预览在沙箱 iframe 里，播放器自带的全屏按钮调浏览器 Fullscreen API 会被上层拒绝（点了没反应）。skill 在播放器全屏按钮的位置盖一个透明点击层：点它会把视频容器切到**页面内全屏**（铺满乐享预览区域），右上角「退出全屏」或 Esc 退出，视频不重载、播放不中断；脚本被禁用时这个点击层是视频条目页链接，新窗口打开视频单独看（降级）。会在 HTML 末尾注入一份 `#lx-video-fs-style` / `#lx-video-fs-js`。
 - 想改成点击跳转卡片：`--video-embed card`。
 
 ---
@@ -196,7 +197,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 - 单个 HTML 经剥离后仍 >10MB：直接报不支持，不会强行上传。
 - 图片压缩只做**同格式**降质量/缩尺寸（sips 优先、ffmpeg 兜底）；png 不转 jpg（避免改扩展名破坏 CSS 引用）；两个工具都没有时跳过压缩进步骤6。
 - 资源在 HTML 所在目录之外（`../xxx`）无法保持相对路径打进 ZIP，会报错提示移到同目录。
-- 视频嵌入页在很宽窗口右侧仍有「知识点/文稿」面板（默认最大 800px 时只显示播放器）。
+- 视频嵌入页在很宽窗口右侧仍有「知识点/文稿」面板（默认最大 800px 时只显示播放器）；页面内全屏是铺满预览区域，不是浏览器级全屏。
 - 步骤6 素材仅支持 png/jpg/jpeg/gif 与 mp3/wav/ogg，其它格式依赖 sips/ffmpeg 转换。
 - 乐享视频/音频条目状态可能显示 `failed / video_content_empty`（AI 没识别到语音），**不影响播放**。
 
