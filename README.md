@@ -4,7 +4,7 @@
 
 默认**只用 MCP**（条目/文件上传），**不依赖 OpenAPI 素材接口**；只有「HTML + 图片压缩后 ZIP 仍超过 20MB」时才会用到 OpenAPI 素材接口，并在那一步提示配置凭证。
 
-> 版本 0.5.0 · 适用于乐享公有云（`lexiangla.com`）
+> 版本 0.5.1 · 适用于乐享公有云（`lexiangla.com`）
 
 ---
 
@@ -131,7 +131,7 @@ WorkBuddy方案_embedded/          ← 自动生成
 
 - 原 `<video>` 有内联 `style`（如绝对定位幻灯片）→ 外层 wrapper 原样沿用该 style（不追加边框/背景）。
 - 乐享播放器 `.video-container` 有 `min-height:500px`、`padding:0 25px 30px`：小盒子时 iframe 按 500px 高同比例渲染再 `transform: scale()` 缩进盒子，并用负向平移 + wrapper `overflow:hidden` 裁掉白边。
-- **全屏**：乐享预览在沙箱 iframe 里，播放器自带的全屏按钮调浏览器 Fullscreen API 会被上层拒绝（点了没反应）。skill 在播放器全屏按钮的位置盖一个透明点击层：点它会把视频容器切到**页面内全屏**（铺满乐享预览区域），右上角「退出全屏」或 Esc 退出，视频不重载、播放不中断；脚本被禁用时这个点击层是视频条目页链接，新窗口打开视频单独看（降级）。会在 HTML 末尾注入一份 `#lx-video-fs-style` / `#lx-video-fs-js`。
+- **全屏**：乐享预览在沙箱 iframe 里，播放器自带的全屏按钮调浏览器 Fullscreen API 会被上层拒绝（点了没反应）。skill 在播放器全屏按钮的位置盖一个透明点击层：点它会把视频容器切到**页面内全屏**（铺满乐享预览区域），展开后点同一位置（播放器右下角全屏箭头）或按 Esc 收起，不加额外浮层按钮，视频不重载、播放不中断；脚本被禁用时这个点击层是视频条目页链接，新窗口打开视频单独看（降级）。会在 HTML 末尾注入一份 `#lx-video-fs-style` / `#lx-video-fs-js`。
 - 想改成点击跳转卡片：`--video-embed card`。
 
 ---

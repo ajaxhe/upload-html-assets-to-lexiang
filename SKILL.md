@@ -56,7 +56,7 @@ HTML（单文件或目录）上传乐享的**体积自适应策略**：**默认�
 
 要点（证据见 `references/lexiang-api-notes.md`）：
 - 视频 iframe 之所以可行：`/pages/<id>/iframe?ui_page_topbar=0&ui_ai_panel=0&ui_page_footer=0&ui_space_sidebar=0` 是纯播放器嵌入页，播放器自己签名；乐享 HTML 预览在 `*.html-sandbox.lexiang-app.com` 沙箱里，带登录态能加载。播放器 `.video-container` 有 `min-height:500px`、`padding:0 25px 30px`，原 `<video>` 盒子小时按 `_embed_inner_style()` 规则等比缩放并裁掉白边（原 style 放 wrapper，不追加边框/背景）。
-- **页面内全屏**：乐享预览沙箱里播放器自带的全屏按钮点了没反应（嵌套 iframe 的 Fullscreen API 被上层权限策略拒绝，且跨域改不了播放器 DOM）。skill 会在 iframe 右下角原全屏按钮位置盖一个透明点击层（`lx-video-fs-hit`，小盒子按内容缩放比例、大盒子让出播放器 25px/30px 内边距）：点击把 wrapper 切到「页面内全屏」（`position:fixed` 铺满预览视口，视频不重载、播放不中断），右上角出现「退出全屏」或按 Esc 退出；HTML 末尾只注入一份 `#lx-video-fs-style` + `#lx-video-fs-js`。脚本被禁用时点击层本身就是视频条目页链接，会新窗口打开视频（降级）。
+- **页面内全屏**：乐享预览沙箱里播放器自带的全屏按钮点了没反应（嵌套 iframe 的 Fullscreen API 被上层权限策略拒绝，且跨域改不了播放器 DOM）。skill 会在 iframe 右下角原全屏按钮位置盖一个透明点击层（`lx-video-fs-hit`，小盒子按内容缩放比例、大盒子让出播放器 25px/30px 内边距）：点击把 wrapper 切到「页面内全屏」（`position:fixed` 铺满预览视口，视频不重载、播放不中断），展开后点击层挪到播放器右下角全屏箭头原位，再点一次（或按 Esc）收起，不额外加浮层按钮；HTML 末尾只注入一份 `#lx-video-fs-style` + `#lx-video-fs-js`。脚本被禁用时点击层本身就是视频条目页链接，会新窗口打开视频（降级）。
 - `<img>/<audio>` 不能用条目页链接（会裂图）；素材直链只有 OpenAPI assets 能给，这正是步骤6 才需要 OpenAPI 的原因。
 - 视频/音频条目状态可能是 `failed / video_content_empty`（AI 没识别到语音），不影响播放；判断以页面实测为准。
 

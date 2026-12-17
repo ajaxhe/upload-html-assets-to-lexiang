@@ -79,7 +79,7 @@ DEFAULT_IMAGE_SUBDIR_NAME = "图片"
 # older default names: an existing folder with one of these names is renamed on update
 LEGACY_SUBDIR_NAMES = ("引用资源（请勿删除）",)
 MANIFEST_PATH = SKILL_DIR / "manifests" / "html-media-import.json"
-PIPELINE_VERSION = "v5-auto"
+PIPELINE_VERSION = "v6-video-fullscreen"
 MAX_BUNDLE_ZIP_BYTES = 20 * 1024 * 1024  # Lexiang HTML-bundle limit
 DEFAULT_MAX_HTML_MB = 10
 DEFAULT_MAX_ZIP_MB = 20

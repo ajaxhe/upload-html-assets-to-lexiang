@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 DEFAULT_MCP_BASE_URL = "https://mcp.lexiang-app.com/mcp"
 DEFAULT_API_BASE = "https://lxapi.lexiangla.com"
 DEFAULT_WEB_BASE = "https://lexiangla.com"

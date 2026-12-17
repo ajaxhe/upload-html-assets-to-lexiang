@@ -77,5 +77,5 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 
 - 预览沙箱里播放器控制条自带的全屏按钮点了没反应：嵌套 iframe 调 Fullscreen API 被上层权限策略拒绝（我们的 iframe 已带 `allow="autoplay; fullscreen; picture-in-picture" allowfullscreen` 也没用），且跨域无法改播放器 DOM 隐藏它。
 - 可行方案（0.5.0）：在 iframe 右下角原全屏按钮位置盖一个透明 `<a class="lx-video-fs-hit">`（小盒子按内容缩放比例算尺寸/贴 wrapper 右下角；大盒子 iframe 铺满时让出 `.video-container` 的 `right:25px;bottom:30px;width:44px;height:48px`）。
-  点击（JS 捕获）给 wrapper 加 `.lx-video-expanded`：`position:fixed; inset:0; width:100vw; height:100vh; z-index:2147483647` 铺满预览视口，iframe 重置 `transform:none; width:100%; height:100%`；右上角显示「退出全屏」按钮，Esc 退出；只改 CSS 类不重载 iframe，播放不中断。
+  点击（JS 捕获）给 wrapper 加 `.lx-video-expanded`：`position:fixed; inset:0; width:100vw; height:100vh; z-index:2147483647` 铺满预览视口，iframe 重置 `transform:none; width:100%; height:100%`；展开后点击层 CSS 改为 `right:25px; bottom:30px; width:44px; height:48px`（盖住播放器右下角全屏箭头原位），再点一次收起（Esc 也可），不额外加浮层按钮（与现网播放器交互一致）；只改 CSS 类不重载 iframe，播放不中断。
 - 实测（2026-12-17，乐享预览）：内联 `<script>` 正常执行；`position:fixed` 能正常铺满预览区域（当前导出 deck 的 `.slide` 是 `position:relative; overflow:clip` 但无 transform，fixed 不受 overflow 裁剪）；展开后视频铺满预览区且不出现右侧「知识点/文稿」面板（预览区宽度约 900–1100px）。无 JS 时点击层就是视频条目页链接（`target="_blank"`）作为降级。

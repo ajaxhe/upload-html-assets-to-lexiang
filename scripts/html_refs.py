@@ -617,18 +617,16 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool, 
 # 调用浏览器 Fullscreen API 会被上层沙箱拒绝（点了没反应）。外层无法跨域改播放器 DOM，
 # 所以在原全屏按钮位置盖一个透明点击层：
 #   - 有 JS 时：点击把视频容器切到“页面内全屏”（position:fixed 铺满预览视口），
-#     右上角出现「退出全屏」，Esc 也可退出；播放不中断（不重载 iframe）。
+#     展开后点击层挪到播放器右下角全屏箭头原位，再点一次收起（Esc 也可）；播放不中断（不重载 iframe）。
 #   - 无 JS 时：点击层本身就是视频条目页链接，会新窗口打开视频单独播放（降级）。
 _VIDEO_FS_STYLE = """<style id="lx-video-fs-style">
 .lx-video-embed-wrap{position:relative;}
 .lx-video-fs-hit{position:absolute;z-index:2;display:block;background:transparent;border-radius:6px;cursor:pointer;text-decoration:none;-webkit-tap-highlight-color:transparent;transition:background .15s ease,box-shadow .15s ease;}
 .lx-video-fs-hit:hover{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px rgba(255,255,255,.55);}
-.lx-video-fs-close{display:none;}
 .lx-video-embed-wrap.lx-video-expanded{position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;transform:none!important;background:#000!important;overflow:hidden!important;z-index:2147483647!important;border-radius:0!important;}
 .lx-video-embed-wrap.lx-video-expanded > iframe.lx-video-embed{position:static!important;display:block!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;transform:none!important;border:0!important;border-radius:0!important;background:#000!important;}
-.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-hit{display:none!important;}
-.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-close{display:inline-flex;align-items:center;gap:6px;position:absolute;top:16px;right:16px;z-index:3;padding:8px 14px;border:1px solid rgba(255,255,255,.4);border-radius:999px;background:rgba(0,0,0,.65);color:#fff;font:13px/1.2 -apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif;cursor:pointer;}
-.lx-video-fs-close:hover{background:rgba(0,0,0,.85);}
+/* 展开后 iframe 铺满视口，播放器 .video-container 有 padding:0 25px 30px：把点击层挪到右下角全屏箭头原位，点它收起 */
+.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-hit{display:block!important;right:25px!important;bottom:30px!important;width:44px!important;height:48px!important;}
 </style>"""
 
 _VIDEO_FS_SCRIPT = """<script id="lx-video-fs-js">
@@ -648,11 +646,6 @@ _VIDEO_FS_SCRIPT = """<script id="lx-video-fs-js">
       closeAll();
       if(!was) w.classList.add(CLS);
       return;
-    }
-    if(t.closest('.lx-video-fs-close')){
-      e.preventDefault();
-      var w2=t.closest('.lx-video-embed-wrap');
-      if(w2) w2.classList.remove(CLS);
     }
   });
   document.addEventListener('keydown', function(e){
@@ -688,17 +681,13 @@ def _fs_hit_geometry(box_width: float, box_height: float, scale: float) -> str:
     return "right:25px;bottom:30px;width:44px;height:48px;"
 
 
-def _video_fs_controls_html(page_url: str, geometry: str) -> tuple[str, str]:
-    title = "全屏播放（Esc 退出）"
+def _video_fs_controls_html(page_url: str, geometry: str) -> str:
+    title = "全屏播放（再点一次退出）"
     if page_url:
-        hit = (f'<a class="lx-video-fs-hit" href="{_esc(page_url)}" target="_blank" rel="noopener" '
-               f'aria-label="全屏播放" title="{_esc(title)}" style="{_esc(geometry)}"></a>')
-    else:
-        hit = (f'<button type="button" class="lx-video-fs-hit" aria-label="全屏播放" '
-               f'title="{_esc(title)}" style="{_esc(geometry)}"></button>')
-    close = ('<button type="button" class="lx-video-fs-close" aria-label="退出全屏" '
-             'title="退出全屏（Esc）">✕ 退出全屏</button>')
-    return hit, close
+        return (f'<a class="lx-video-fs-hit" href="{_esc(page_url)}" target="_blank" rel="noopener" '
+                f'aria-label="全屏播放" title="{_esc(title)}" style="{_esc(geometry)}"></a>')
+    return (f'<button type="button" class="lx-video-fs-hit" aria-label="全屏播放" '
+            f'title="{_esc(title)}" style="{_esc(geometry)}"></button>')
 
 
 def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 0,
@@ -720,7 +709,7 @@ def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 
         'allow="autoplay; fullscreen; picture-in-picture" allowfullscreen '
     )
     inner_style, clip, scale = _embed_inner_style(box_width, box_height)
-    hit, close = _video_fs_controls_html(page_url, _fs_hit_geometry(box_width, box_height, scale))
+    hit = _video_fs_controls_html(page_url, _fs_hit_geometry(box_width, box_height, scale))
     if style:
         classes = f"lx-video-embed-wrap {css_class}".strip()
         id_attr = f' id="{_esc(tag_id)}"' if tag_id else ""
@@ -731,14 +720,14 @@ def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 
             wrapper_style = f"{wrapper_style.rstrip().rstrip(';')};overflow:hidden;"
         return (
             f'<div class="{_esc(classes)}"{id_attr} style="{_esc(wrapper_style)}">'
-            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}{close}</div>'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}</div>'
         )
     if box_width and box_height:
         wrapper_style = f"position:relative;display:block;width:{box_width:.2f}px;height:{box_height:.2f}px;" + (
             "overflow:hidden;" if clip else "")
         return (
             f'<div class="lx-video-embed-wrap" style="{wrapper_style}">'
-            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}{close}</div>'
+            f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}</div>'
         )
     max_width = f"{max(width, 480)}px" if width else "800px"
     ratio = width / height if width and height and 0.4 <= width / height <= 2.6 else 16 / 10
@@ -749,7 +738,7 @@ def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 
         f'<iframe {start_attrs}'
         f'style="display:block;width:100%;aspect-ratio:{aspect};'
         'border:1px solid #e5e8ec;border-radius:8px;background:#fff;"></iframe>'
-        f'{hit}{close}</div>'
+        f'{hit}</div>'
     )
 
 
