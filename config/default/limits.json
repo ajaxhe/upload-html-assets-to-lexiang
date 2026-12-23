@@ -1,0 +1,45 @@
+{
+  "_comment": "upload-html-assets-to-lexiang 阈值配置（权威数据源）。乐享后台调整 HTML 上传限制时，只改这个文件，无需改脚本代码。",
+  "_字段说明": "max_html_mb=单个 HTML 文件上限；max_zip_mb=HTML ZIP bundle 上限；max_unzipped_mb=ZIP 解压后总量上限；proxied_max_file_mb / proxied_max_total_mb=服务端代理资源单文件 / 合计上限（proxied_exclude_exts 里的扩展名直接 302 到 COS，不计入代理资源；HTML 本身按 max_html_mb 单独限制，也不计入）；inline_min_mb=内嵌 base64 图片提取阈值；inline_image_floor_mb=HTML 超限时该阈值自动下调的下限；compress_tiers=图片逐档压缩（每次从原图重压）；layout=视频 iframe 布局与全屏点击层几何（px）；pipeline_version 变化会强制重传已上传过的文档",
+  "_覆盖方式": "任意字段可在 config/<profile>/limits.json 里覆盖（只写要改的字段，浅合并；layout 按键合并）；或命令行 --limits-file <path> 临时指定。代码里还有一份内置兜底默认值（scripts/limits.py BUILTIN_DEFAULTS），仅在配置文件缺失/缺字段时生效",
+  "version": "2026-12-21",
+  "pipeline_version": "v7-html20-zip200",
+  "max_html_mb": 20,
+  "max_zip_mb": 200,
+  "max_unzipped_mb": 1024,
+  "proxied_max_file_mb": 20,
+  "proxied_max_total_mb": 20,
+  "proxied_exclude_exts": [
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif", ".tif", ".tiff", ".heic",
+    ".mp4", ".webm", ".mov", ".m4v", ".ogv", ".avi", ".mkv", ".wmv", ".flv",
+    ".mp3", ".wav", ".ogg", ".m4a", ".aac", ".flac", ".opus", ".wma", ".amr",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot"
+  ],
+  "inline_min_mb": 1.0,
+  "inline_image_floor_mb": 0.125,
+  "image_compress_exts": [".jpg", ".jpeg", ".png"],
+  "compress_tiers": [
+    { "quality": 82, "max_dim": 2560 },
+    { "quality": 72, "max_dim": 2048 },
+    { "quality": 62, "max_dim": 1600 },
+    { "quality": 50, "max_dim": 1280 }
+  ],
+  "subdir_name": "引用资源",
+  "image_subdir_name": "图片",
+  "legacy_subdir_names": ["引用资源（请勿删除）"],
+  "manifest_path": "manifests/html-media-import.json",
+  "layout": {
+    "iframe_min_height": 500,
+    "iframe_ideal_min_width": 480,
+    "iframe_max_base_width": 900,
+    "iframe_min_base_width": 320,
+    "iframe_pad_x": 25,
+    "iframe_pad_bottom": 30,
+    "iframe_content_min_w": 200,
+    "fullscreen_hit_width": 44,
+    "fullscreen_hit_height": 48,
+    "fullscreen_hit_min_size": 20,
+    "fullscreen_hit_right": 25,
+    "fullscreen_hit_bottom": 30
+  }
+}

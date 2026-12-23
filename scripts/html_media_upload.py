@@ -2,30 +2,40 @@
 """Upload an HTML file / directory to Lexiang with a size-aware strategy.
 
 Default: MCP only (no OpenAPI assets needed). OpenAPI is ONLY required when images must be
-inlined and the HTML+images ZIP still exceeds the bundle limit even after image compression.
+inlined and the HTML+bundle still exceeds the backend limits even after image compression.
 
-Strategy (limits: single HTML <= max-html-mb (10MB), ZIP bundle <= max-zip-mb (20MB)):
-  1. single HTML <= 10MB and no local references            -> raw HTML upload
-     (single HTML <= 10MB WITH local relative references    -> try ZIP bundle first)
-  2. directory, HTML <= 10MB and whole-dir ZIP <= 20MB      -> ZIP bundle upload
+All thresholds come from config/default/limits.json (see scripts/limits.py):
+  max_html_mb (20) single HTML file, max_zip_mb (200) ZIP bundle, max_unzipped_mb (1024)
+  unzipped total, proxied_max_file_mb / proxied_max_total_mb (20/20) for server-proxied
+  resources (= bundle files whose extension is NOT in proxied_exclude_exts; audio/video/
+  images/fonts are 302-redirected to COS and do not count), inline_min_mb (1.0),
+  inline_image_floor_mb (0.125), compress_tiers, layout …
+
+Strategy (numbers below are the shipped defaults; the live values are in limits.json):
+  1. single HTML <= 20MB and no local references            -> raw HTML upload
+     (single HTML <= 20MB WITH local relative references    -> try ZIP bundle first)
+  2. directory, HTML <= 20MB and bundle passes fit check    -> ZIP bundle upload
      (main HTML renamed to index.html inside the zip)
-  3. HTML > 10MB (or ZIP > 20MB): extract embedded base64 media to local files:
+  3. HTML > 20MB (or bundle over limit): extract embedded base64 media to local files:
        images >= inline-min-mb (1MB), ALL videos, ALL pdf/office attachments
-     (if the HTML is still > 10MB the image threshold is lowered step by step)
-  4. after step 3: HTML <= 10MB and whole ZIP <= 20MB       -> ZIP bundle upload
-  5. HTML <= 10MB but ZIP > 20MB: keep HTML + images (+ css/js/other) in the ZIP;
-     upload videos (real video entry -> iframe) and pdf/office attachments (KB file entry ->
-     link) separately, rewrite the HTML, rebuild the ZIP; fits -> ZIP bundle upload
-  6. still > 20MB: compress images (same format, sips/ffmpeg); fits -> ZIP bundle upload
-  7. still > 20MB: images -> OpenAPI assets (https://lexiangla.com/assets/<id>, inline);
+     (if the HTML is still > 20MB the image threshold is lowered step by step)
+  4. after step 3: HTML <= 20MB and bundle passes fit check -> ZIP bundle upload
+     (fit check = HTML / ZIP / unzipped total / proxied resources per-file & total)
+  5. not fitting: keep HTML + images (+ css/js/other) in the ZIP; upload videos (real video
+     entry -> iframe) and pdf/office attachments (KB file entry -> link) separately, rewrite
+     the HTML, rebuild the ZIP; fits -> ZIP bundle upload
+  6. still not fitting: compress images (same format, sips/ffmpeg); fits -> ZIP bundle upload
+  7. still not fitting: images -> OpenAPI assets (https://lexiangla.com/assets/<id>, inline);
      HTML rewritten and uploaded raw. OpenAPI credentials are validated HERE only.
-  8. if the single HTML is STILL > 10MB -> honest error: not supported.
+  8. if the single HTML is STILL > 20MB (or leftover proxied resources are over limit)
+     -> honest error: not supported.
 
-Modules: lexiang_client.py (network), html_refs.py (parsing / rewriting).
+Modules: lexiang_client.py (network), html_refs.py (parsing / rewriting), limits.py (config).
 """
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import os
@@ -49,6 +59,7 @@ from html_refs import (
     apply_rewrites,
     classify_path,
     cleanup_inline_dir,
+    configure_layout,
     extract_inline_media,
 )
 from lexiang_client import (
@@ -73,27 +84,8 @@ from lexiang_client import (
     upload_bytes,
     upload_local_file,
 )
+from limits import BUILTIN_DEFAULTS, DEFAULT_LIMITS_FILE, Limits, LimitsError
 
-DEFAULT_SUBDIR_NAME = "引用资源"
-DEFAULT_IMAGE_SUBDIR_NAME = "图片"
-# older default names: an existing folder with one of these names is renamed on update
-LEGACY_SUBDIR_NAMES = ("引用资源（请勿删除）",)
-MANIFEST_PATH = SKILL_DIR / "manifests" / "html-media-import.json"
-PIPELINE_VERSION = "v6-video-fullscreen"
-MAX_BUNDLE_ZIP_BYTES = 20 * 1024 * 1024  # Lexiang HTML-bundle limit
-DEFAULT_MAX_HTML_MB = 10
-DEFAULT_MAX_ZIP_MB = 20
-DEFAULT_INLINE_MIN_MB = 1.0
-# 图片阈值自动下调的下限：再低会把大量 icon 图都拆出来，文件数爆炸
-INLINE_IMAGE_FLOOR_MB = 0.125
-IMAGE_COMPRESS_EXTS = {".jpg", ".jpeg", ".png"}
-# 逐档压缩：每次都从原图重压（避免代际失真），ZIP 达标即停
-COMPRESS_TIERS = (
-    {"quality": 82, "max_dim": 2560},
-    {"quality": 72, "max_dim": 2048},
-    {"quality": 62, "max_dim": 1600},
-    {"quality": 50, "max_dim": 1280},
-)
 STRATEGY_LABELS = {
     "raw_html": "直接上传 HTML",
     "zip_bundle": "ZIP 打包上传（index.html）",
@@ -157,10 +149,11 @@ def _run(cmd: list[str]) -> bool:
         return False
 
 
-def compress_image(src: Path, dst: Path, quality: int, max_dim: int) -> bool:
+def compress_image(src: Path, dst: Path, quality: int, max_dim: int,
+                   exts: frozenset[str] | set[str] | None = None) -> bool:
     """Shrink an image in place (same format / same extension). Returns True if dst is smaller."""
     ext = src.suffix.lower()
-    if ext not in IMAGE_COMPRESS_EXTS:
+    if exts is not None and ext not in exts:
         return False
     dst.parent.mkdir(parents=True, exist_ok=True)
     sips = shutil.which("sips")
@@ -288,9 +281,12 @@ def _dummy_asset_url() -> str:
 
 def compute_hash(raw: bytes, analysis: Analysis, args) -> str:
     h = hashlib.sha256()
-    flags = (f"{PIPELINE_VERSION}|{args.video_embed}|{args.embed_mode}|{args.no_archive}|{args.subdir_name}|"
-             f"{args.max_html_mb}|{args.max_zip_mb}|{args.inline_min_mb}|{args.extract_inline}|"
-             f"{args.no_compress_images}|")
+    lim = args.limits
+    flags = (f"{lim.pipeline_version}|{args.video_embed}|{args.embed_mode}|{args.no_archive}|{args.subdir_name}|"
+             f"{args.max_html_mb}|{args.max_zip_mb}|{lim.max_unzipped_mb}|{lim.proxied_max_file_mb}|"
+             f"{lim.proxied_max_total_mb}|{args.inline_min_mb}|{args.extract_inline}|"
+             f"{args.no_compress_images}|{lim.image_subdir_name}|{lim.image_compress_exts}|"
+             f"{lim.compress_tiers}|{json.dumps(lim.layout, sort_keys=True)}|")
     h.update(flags.encode())
     h.update(raw)
     for key in sorted(analysis.resources):
@@ -340,6 +336,7 @@ class Uploader:
                  args, manifest: Manifest | None, log) -> None:
         self.client, self.api, self.cfg = client, api, cfg
         self.args, self.manifest, self.log = args, manifest, log
+        self.limits: Limits = args.limits
         self.work: Path = Path(tempfile.mkdtemp(prefix="lxwork_"))
         self._zip_counter = 0
 
@@ -389,7 +386,7 @@ class Uploader:
         first = self.args.inline_min_mb
         if size0 <= max_html:
             return [first]
-        floor = min(first, INLINE_IMAGE_FLOOR_MB)
+        floor = min(first, self.limits.inline_image_floor_mb)
         out = [first]
         cur = first
         while cur > floor:
@@ -451,14 +448,54 @@ class Uploader:
         if task.extracted:
             note = f"提取内嵌媒体 {len(task.extracted)} 个（图片阈值 {last_threshold:g}MB + 全部视频/PDF/Office 附件）到 {inline_dir}"
             if last_threshold < args.inline_min_mb:
-                note += f"，为保证 HTML ≤ {args.max_html_mb}MB 已自动降低图片阈值（下限 {INLINE_IMAGE_FLOOR_MB:g}MB）"
+                note += (f"，为保证 HTML ≤ {args.max_html_mb:g}MB 已自动降低图片阈值"
+                         f"（下限 {self.limits.inline_image_floor_mb:g}MB）")
             task.steps.append(note + f"，HTML {_fmt(len(task.raw))} -> {_fmt(size_after)}")
+
+    # ---- limits ----------------------------------------------------------
+    def _fit_check(self, html_len: int, files: dict, zip_size: int | None = None) -> tuple[bool, str]:
+        """Check a candidate HTML / ZIP bundle against the backend limits (config/limits.json).
+
+        Limits: single HTML, ZIP bundle, unzipped total, and server-proxied resources
+        (bundle files whose ext is NOT in proxied_exclude_exts — audio/video/images/fonts are
+        302-redirected to COS and excluded) per-file and total.
+        Returns (ok, reason). HTML itself is capped by max_html_mb and not counted as proxied.
+        """
+        lim = self.limits
+        if html_len > lim.max_html_bytes:
+            return False, f"HTML {_fmt(html_len)} > {lim.max_html_mb:g}MB"
+        if zip_size is not None and zip_size > lim.max_zip_bytes:
+            return False, f"ZIP {_fmt(zip_size)} > {lim.max_zip_mb:g}MB"
+        exclude = lim.proxied_exclude_exts
+        total = html_len
+        proxied = 0
+        biggest_rel, biggest_size = "", 0
+        for rel, src in files.items():
+            try:
+                size = len(src) if isinstance(src, (bytes, bytearray)) else Path(src).stat().st_size
+            except OSError:
+                continue
+            total += size
+            if Path(rel).suffix.lower() in exclude:
+                continue
+            proxied += size
+            if size > biggest_size:
+                biggest_rel, biggest_size = rel, size
+        if total > lim.max_unzipped_bytes:
+            return False, f"解压后总量 {_fmt(total)} > {lim.max_unzipped_mb:g}MB"
+        if biggest_size > lim.proxied_max_file_bytes:
+            return False, (f"服务端代理资源单文件 {biggest_rel}（{_fmt(biggest_size)}）> "
+                           f"{lim.proxied_max_file_mb:g}MB")
+        if proxied > lim.proxied_max_total_bytes:
+            return False, (f"服务端代理资源合计 {_fmt(proxied)} > {lim.proxied_max_total_mb:g}MB"
+                           f"（不含音视频/图片/字体）")
+        return True, ""
 
     # ---- core decision ---------------------------------------------------
     def _decide(self, html_path: Path, input_kind: str, archive_root: Path | None) -> Task:
         args = self.args
-        max_html = args.max_html_mb * 1024 * 1024
-        max_zip = args.max_zip_mb * 1024 * 1024
+        lim = self.limits
+        max_html = int(args.max_html_mb * 1024 * 1024)
         root = html_path.parent
         raw = html_path.read_bytes()
         text = raw.decode("utf-8", errors="replace")
@@ -471,7 +508,7 @@ class Uploader:
             if input_kind == "file":
                 a0 = analyze_html(text, root)
                 if not a0.has_local_refs:
-                    task.steps.append(f"单个 HTML {_fmt(size0)} ≤ {args.max_html_mb}MB 且无本地引用 → 直接上传 HTML（步骤1）")
+                    task.steps.append(f"单个 HTML {_fmt(size0)} ≤ {args.max_html_mb:g}MB 且无本地引用 → 直接上传 HTML（步骤1）")
                     task.strategy = "raw_html"
                     task.analysis = a0
                     task.missing = [r.ref_display for r in a0.resources.values() if r.missing]
@@ -479,10 +516,11 @@ class Uploader:
                     return task
             if input_kind == "directory":
                 zr = self._zip_dir(archive_root or root, html_path)
-                if zr["size"] <= max_zip:
+                ok, why = self._fit_check(size0, zr["files"], zr["size"])
+                if ok:
                     task.steps.append(
-                        f"目录模式：HTML {_fmt(size0)} ≤ {args.max_html_mb}MB，整目录 ZIP {_fmt(zr['size'])} ≤ "
-                        f"{args.max_zip_mb}MB → ZIP 打包上传（index.html，步骤2）")
+                        f"目录模式：HTML {_fmt(size0)} ≤ {args.max_html_mb:g}MB，整目录 ZIP {_fmt(zr['size'])} 通过体积校验 → "
+                        f"ZIP 打包上传（index.html，步骤2）")
                     task.strategy = "zip_bundle"
                     task.zip_path = zr["path"]
                     task.zip_size = zr["size"]
@@ -491,27 +529,29 @@ class Uploader:
                     task.missing = [r.ref_display for r in task.analysis.resources.values() if r.missing]
                     task.final_size = size0
                     return task
-                task.steps.append(f"目录模式：整目录 ZIP {_fmt(zr['size'])} > {args.max_zip_mb}MB，进入剥离/拆分")
+                task.steps.append(f"目录模式：整目录 ZIP {_fmt(zr['size'])} 未通过体积校验（{why}），进入剥离/拆分")
             else:  # single file WITH local references -> try a referenced-files bundle
                 a0 = analyze_html(text, root)
                 files0 = _collect_files(a0, [], root)
-                zr = self._build_zip(text.encode("utf-8"), {f["rel"]: f["path"] for f in files0}, "cand")
-                if zr["size"] <= max_zip:
+                files0_map = {f["rel"]: f["path"] for f in files0}
+                zr = self._build_zip(text.encode("utf-8"), files0_map, "cand")
+                ok, why = self._fit_check(size0, files0_map, zr["size"])
+                if ok:
                     task.steps.append(
-                        f"单个 HTML {_fmt(size0)} ≤ {args.max_html_mb}MB 但引用本地资源 → 打包 ZIP {_fmt(zr['size'])} ≤ "
-                        f"{args.max_zip_mb}MB → ZIP 打包上传（index.html）")
+                        f"单个 HTML {_fmt(size0)} ≤ {args.max_html_mb:g}MB 但引用本地资源 → 打包 ZIP {_fmt(zr['size'])} "
+                        f"通过体积校验 → ZIP 打包上传（index.html）")
                     task.strategy = "zip_bundle"
                     task.zip_path = zr["path"]
                     task.zip_size = zr["size"]
-                    task.zip_files = {f["rel"]: f["path"] for f in files0}
+                    task.zip_files = files0_map
                     task.analysis = a0
                     task.files = files0
                     task.missing = [r.ref_display for r in a0.resources.values() if r.missing]
                     task.final_size = size0
                     return task
-                task.steps.append(f"单个 HTML 引用本地资源，ZIP {_fmt(zr['size'])} > {args.max_zip_mb}MB，进入剥离/拆分")
+                task.steps.append(f"单个 HTML 引用本地资源，ZIP {_fmt(zr['size'])} 未通过体积校验（{why}），进入剥离/拆分")
         else:
-            task.steps.append(f"单个 HTML {_fmt(size0)} > {args.max_html_mb}MB，进入内嵌媒体剥离（步骤3）")
+            task.steps.append(f"单个 HTML {_fmt(size0)} > {args.max_html_mb:g}MB，进入内嵌媒体剥离（步骤3）")
 
         # ---- step 3: extract inline media -------------------------------
         self._extract_inline(task, max_html)
@@ -519,8 +559,8 @@ class Uploader:
         if len(html_bytes) > max_html:
             task.strategy = "unsupported"
             task.error = (f"经过视频、图片、附件剥离后，单个 HTML 仍有 {_fmt(len(html_bytes))}，超过乐享 "
-                          f"{args.max_html_mb}MB 上限，系统暂不支持该文件（图片提取阈值下限 "
-                          f"{INLINE_IMAGE_FLOOR_MB:g}MB，不再继续拆小图）。建议：拆分 HTML，或精简内联文本/脚本后再上传。")
+                          f"{args.max_html_mb:g}MB 上限，系统暂不支持该文件（图片提取阈值下限 "
+                          f"{lim.inline_image_floor_mb:g}MB，不再继续拆小图）。建议：拆分 HTML，或精简内联文本/脚本后再上传。")
             task.steps.append(task.error)
             return task
 
@@ -533,10 +573,11 @@ class Uploader:
         # ---- step 4a: everything fits in one zip --------------------------
         all_map = {f["rel"]: f["path"] for f in files}
         zr_all = self._build_zip(html_bytes, all_map, "all")
-        if zr_all["size"] <= max_zip:
+        ok, why = self._fit_check(len(html_bytes), all_map, zr_all["size"])
+        if ok:
             task.steps.append(
-                f"HTML {_fmt(len(html_bytes))} ≤ {args.max_html_mb}MB，ZIP（HTML+全部资源）{_fmt(zr_all['size'])} ≤ "
-                f"{args.max_zip_mb}MB → ZIP 打包上传（index.html，步骤4）")
+                f"HTML {_fmt(len(html_bytes))} ≤ {args.max_html_mb:g}MB，ZIP（HTML+全部资源）{_fmt(zr_all['size'])} "
+                f"通过体积校验 → ZIP 打包上传（index.html，步骤4）")
             task.strategy = "zip_bundle"
             task.zip_path = zr_all["path"]
             task.zip_size = zr_all["size"]
@@ -546,11 +587,13 @@ class Uploader:
 
         # ---- step 4b: split video / pdf / office out ---------------------
         task.steps.append(
-            f"ZIP（HTML+全部资源）{_fmt(zr_all['size'])} > {args.max_zip_mb}MB → 视频/PDF/Office 附件单独上传（步骤4）")
+            f"ZIP（HTML+全部资源）{_fmt(zr_all['size'])} 未通过体积校验（{why}）→ 视频/PDF/Office 附件单独上传（步骤4）")
         heavy = [f for f in files if f["kind"] in ("video", "attachment")]
         remaining = [f for f in files if f["kind"] not in ("video", "attachment")]
         task.heavy = heavy
         task.remaining = remaining
+        if not heavy:
+            task.steps.append("无视频/PDF/Office 附件可拆分，资源合计仍未达标")
 
         dummy_map: dict[str, dict] = _missing_map(analysis)
         for f in heavy:
@@ -560,48 +603,57 @@ class Uploader:
                 if args.video_embed == "card":
                     task.degraded.append(f["ref_display"])
             dummy_map[f["key"]] = info
-        text_split = apply_rewrites(task.base_text, analysis, dummy_map,
-                                    video_embed=args.video_embed, inline_local_files=False)
-        if len(text_split.encode("utf-8")) > max_html:
+        text_split = (apply_rewrites(task.base_text, analysis, dummy_map,
+                                     video_embed=args.video_embed, inline_local_files=False)
+                      if heavy else task.base_text)
+        text_split_bytes = text_split.encode("utf-8")
+        if len(text_split_bytes) > max_html:
             task.strategy = "unsupported"
-            task.error = (f"拆分改写后单个 HTML 仍有 {_fmt(len(text_split.encode('utf-8')))}，超过乐享 "
-                          f"{args.max_html_mb}MB 上限，系统暂不支持该文件。")
+            task.error = (f"拆分改写后单个 HTML 仍有 {_fmt(len(text_split_bytes))}，超过乐享 "
+                          f"{args.max_html_mb:g}MB 上限，系统暂不支持该文件。")
             task.steps.append(task.error)
             return task
         task.rewritten_text = text_split
-        rem_map = {f["rel"]: f["path"] for f in remaining}
-        zr_split = self._build_zip(text_split.encode("utf-8"), rem_map, "split")
-        if zr_split["size"] <= max_zip:
+        rem_map = {f["rel"]: f["path"] for f in remaining} if heavy else all_map
+        zr_split = self._build_zip(text_split_bytes, rem_map, "split") if heavy else zr_all
+        ok, why = self._fit_check(len(text_split_bytes), rem_map, zr_split["size"])
+        if ok:
             task.steps.append(
-                f"拆分后 ZIP（HTML+图片/CSS/JS 等）{_fmt(zr_split['size'])} ≤ {args.max_zip_mb}MB → ZIP 上传（步骤4）")
+                f"拆分后 ZIP（HTML+图片/CSS/JS 等）{_fmt(zr_split['size'])} 通过体积校验 → ZIP 上传（步骤4）")
             task.strategy = "zip_bundle_split"
             task.zip_path = zr_split["path"]
             task.zip_size = zr_split["size"]
             task.zip_files = rem_map
-            task.final_size = len(text_split.encode("utf-8"))
+            task.final_size = len(text_split_bytes)
             return task
+        if heavy:
+            task.steps.append(f"拆分后 ZIP（HTML+图片/CSS/JS 等）{_fmt(zr_split['size'])} 未通过体积校验（{why}）")
 
         # ---- step 5: compress images --------------------------------------
         image_items = [f for f in remaining if f["kind"] == "image"]
-        if image_items and not args.no_compress_images:
-            for ti, tier in enumerate(COMPRESS_TIERS):
+        if why.startswith("服务端代理资源"):
+            task.steps.append(f"超限项为服务端代理资源（{why}），压缩图片无帮助 → 图片改走 OpenAPI 素材（步骤6）")
+        elif image_items and not args.no_compress_images:
+            why_tier = why
+            for ti, tier in enumerate(lim.compress_tiers):
                 comp_dir = self.work / f"compress_{ti}"
                 comp_files, comp_rows = self._compress_stage(remaining, comp_dir, tier)
-                zc = self._build_zip(text_split.encode("utf-8"), comp_files, f"comp{ti}")
+                zc = self._build_zip(text_split_bytes, comp_files, f"comp{ti}")
+                ok, why_tier = self._fit_check(len(text_split_bytes), comp_files, zc["size"])
                 self.log(f"  图片压缩档位 q={tier['quality']} max={tier['max_dim']}px -> ZIP {_fmt(zc['size'])}")
                 task.steps.append(f"压缩档位 q={tier['quality']} max={tier['max_dim']}px → ZIP {_fmt(zc['size'])}")
-                if zc["size"] <= max_zip:
+                if ok:
                     task.strategy = "zip_bundle_compressed"
                     task.zip_path = zc["path"]
                     task.zip_size = zc["size"]
                     task.zip_files = comp_files
                     task.compressed = comp_rows
-                    task.final_size = len(text_split.encode("utf-8"))
-                    task.steps.append(f"压缩后 ZIP {_fmt(zc['size'])} ≤ {args.max_zip_mb}MB → ZIP 上传（步骤5）")
+                    task.final_size = len(text_split_bytes)
+                    task.steps.append(f"压缩后 ZIP {_fmt(zc['size'])} 通过体积校验 → ZIP 上传（步骤5）")
                     return task
-            task.steps.append(f"图片压缩后 ZIP 仍 > {args.max_zip_mb}MB → 图片改走 OpenAPI 素材（步骤6）")
+            task.steps.append(f"图片压缩后仍未达标（{why_tier}）→ 图片改走 OpenAPI 素材（步骤6）")
         else:
-            task.steps.append(f"无可压缩图片或已禁用压缩 → 图片改走 OpenAPI 素材（步骤6）")
+            task.steps.append("无可压缩图片或已禁用压缩 → 图片改走 OpenAPI 素材（步骤6）")
 
         # ---- step 6: images -> OpenAPI assets -----------------------------
         task.requires_openapi = True
@@ -620,12 +672,32 @@ class Uploader:
         if est_size > max_html:
             task.strategy = "unsupported"
             task.error = (f"经过视频/附件剥离与图片素材化后，单个 HTML 仍有 {_fmt(est_size)}，超过乐享 "
-                          f"{args.max_html_mb}MB 上限，系统暂不支持该文件。")
+                          f"{args.max_html_mb:g}MB 上限（内联的 CSS/JS 等也计入 HTML 体积），系统暂不支持该文件。"
+                          "建议：把大体积 CSS/JS/字体改为外链，或拆分 HTML 后再上传。")
+            task.steps.append(task.error)
+            return task
+        # 素材化后仍留在本地的非媒体资源（CSS/JS 会被内联进 HTML，不计；其余如字体/JSON/文本要打包）
+        leftover_est: dict[str, int] = {}
+        for r in analysis3.resources.values():
+            if r.missing or not r.path or r.kind in ("image", "audio", "video"):
+                continue
+            if r.path.suffix.lower() in ATTACHMENT_EXTS:
+                continue
+            rel = _rel_under(r.path, root)
+            if rel:
+                leftover_est[rel] = r.size
+        ok, why_est = self._fit_check(est_size, leftover_est)
+        if not ok:
+            task.strategy = "unsupported"
+            task.error = (f"视频/附件剥离并图片素材化后，仍超出乐享限制：{why_est}。"
+                          f"单个 HTML {_fmt(est_size)}（上限 {args.max_html_mb:g}MB）；"
+                          f"服务端代理资源（非音视频/图片/字体）单文件与合计上限均为 "
+                          f"{lim.proxied_max_total_mb:g}MB。建议：把大体积 CSS/JS/字体等改为外链，或拆分 HTML 后再上传。")
             task.steps.append(task.error)
             return task
         task.steps.append(
             f"图片走 OpenAPI 素材接口（https://lexiangla.com/assets/<id>）内联，图片副本单独存入子目录"
-            f"「{args.image_subdir_name}」，HTML {_fmt(est_size)} ≤ {args.max_html_mb}MB → 直接上传 HTML（步骤6）")
+            f"「{args.image_subdir_name}」，HTML {_fmt(est_size)} ≤ {args.max_html_mb:g}MB → 直接上传 HTML（步骤6）")
         task.strategy = "openapi_assets"
         task.final_size = est_size
         return task
@@ -633,11 +705,12 @@ class Uploader:
     def _compress_stage(self, remaining: list[dict], comp_dir: Path, tier: dict) -> tuple[dict[str, Path], list[dict]]:
         files: dict[str, Path] = {}
         rows: list[dict] = []
+        exts = self.limits.image_compress_exts
         for f in remaining:
             rel, p = f["rel"], f["path"]
-            if f["kind"] == "image" and p.suffix.lower() in IMAGE_COMPRESS_EXTS:
+            if f["kind"] == "image" and p.suffix.lower() in exts:
                 dst = comp_dir / rel
-                if compress_image(p, dst, tier["quality"], tier["max_dim"]):
+                if compress_image(p, dst, tier["quality"], tier["max_dim"], exts):
                     files[rel] = dst
                     rows.append({"rel": rel, "before": f["size"], "after": dst.stat().st_size,
                                  "quality": tier["quality"], "max_dim": tier["max_dim"]})
@@ -663,9 +736,10 @@ class Uploader:
             # 素材接口对单张图片有大小限制（实测 22MB JPEG 返回 400「文件大小超出限制」）：逐档压缩后重试
             self.log(f"  素材超过大小限制，压缩后重试：{res.ref_display}")
             last_err = err
-            for i, tier in enumerate(COMPRESS_TIERS):
+            for i, tier in enumerate(self.limits.compress_tiers):
                 dst = tmpdir / f"asset_comp{i}{Path(path).suffix}"
-                if not compress_image(path, dst, tier["quality"], tier["max_dim"]):
+                if not compress_image(path, dst, tier["quality"], tier["max_dim"],
+                                      self.limits.image_compress_exts):
                     continue
                 try:
                     asset = self.api.upload_asset(dst, res.kind, is_public=1)
@@ -716,7 +790,7 @@ class Uploader:
         return create_folder(self.client, html_entry_id, name)
 
     def resource_folder(self, html_entry_id: str) -> str:
-        return self.entry_subfolder(html_entry_id, self.args.subdir_name, LEGACY_SUBDIR_NAMES)
+        return self.entry_subfolder(html_entry_id, self.args.subdir_name, self.limits.legacy_subdir_names)
 
     # ---- network: payloads ----------------------------------------------
     def _upload_html_entry(self, task: Task, parent_entry_id: str, body: bytes) -> dict:
@@ -829,6 +903,7 @@ class Uploader:
             "content_hash": content_hash,
             "video_embed": self.args.video_embed,
             "embed_mode": self.args.embed_mode,
+            "limits": self.limits.summary(),
         }
 
     def _dry_record(self, task: Task, content_hash: str) -> dict:
@@ -893,7 +968,7 @@ class Uploader:
             try:
                 self.cfg.validate_openapi()
             except AuthError as error:
-                msg = ("图片压缩后 ZIP 仍超过 ZIP 上限，需要配置乐享 OpenAPI 素材接口把图片上传为素材链接"
+                msg = ("图片无法继续打包在 ZIP 里（当前超出乐享上传限制），需要配置乐享 OpenAPI 素材接口把图片上传为素材链接"
                        "（https://lexiangla.com/assets/<id>）后内联。请在配置里填写 openapi_app_key / "
                        f"openapi_app_secret / openapi_staff_id（管理后台【开发-接口凭证管理】，需【素材管理】权限）。"
                        f"原始错误：{error}")
@@ -903,8 +978,7 @@ class Uploader:
     def _execute(self, task: Task, parent_entry_id: str, content_hash: str, source_key: str) -> dict:
         args = self.args
         title = task.title
-        max_html = args.max_html_mb * 1024 * 1024
-        max_zip = args.max_zip_mb * 1024 * 1024
+        max_html = int(args.max_html_mb * 1024 * 1024)
         prev_record = self.manifest.get(source_key) if self.manifest else {}
         previous = {r["sha"]: r for r in prev_record.get("resources", []) or [] if r.get("sha")}
         temp_folder = ""
@@ -955,10 +1029,11 @@ class Uploader:
                                            video_embed=args.video_embed, inline_local_files=False)
                 if len(text_real.encode("utf-8")) > max_html:
                     raise MCPError(f"改写后单个 HTML 仍有 {_fmt(len(text_real.encode('utf-8')))}，超过 "
-                                   f"{args.max_html_mb}MB 上限，系统暂不支持")
+                                   f"{args.max_html_mb:g}MB 上限，系统暂不支持")
                 zr = self._build_zip(text_real.encode("utf-8"), task.zip_files, "final")
-                if zr["size"] > max_zip:
-                    raise MCPError(f"最终 ZIP {_fmt(zr['size'])} 超过 {args.max_zip_mb}MB 上限（链接长度变化导致）")
+                ok, why = self._fit_check(len(text_real.encode("utf-8")), task.zip_files, zr["size"])
+                if not ok:
+                    raise MCPError(f"最终上传包未通过体积校验（{why}，链接长度变化导致），系统暂不支持")
                 body = zr["path"].read_bytes()
                 entry = self._upload_bundle_entry(task, parent_entry_id, body)
                 html_entry_id = entry.get("id") or args.entry_id or ""
@@ -996,21 +1071,22 @@ class Uploader:
                                        video_embed=args.video_embed, inline_local_files=True)
                 if len(text4.encode("utf-8")) > max_html:
                     raise MCPError(f"素材化后单个 HTML 仍有 {_fmt(len(text4.encode('utf-8')))}，超过 "
-                                   f"{args.max_html_mb}MB 上限，系统暂不支持")
+                                   f"{args.max_html_mb:g}MB 上限，系统暂不支持")
                 analysis4 = analyze_html(text4, task.html_path.parent)
                 leftover = _collect_files(analysis4, [], task.html_path.parent)
                 final_text = text4
                 if leftover:
                     rem_map = {f["rel"]: f["path"] for f in leftover}
                     zr = self._build_zip(text4.encode("utf-8"), rem_map, "assets_rem")
-                    if zr["size"] <= max_zip:
+                    ok, why = self._fit_check(len(text4.encode("utf-8")), rem_map, zr["size"])
+                    if ok:
                         body = zr["path"].read_bytes()
                         entry = self._upload_bundle_entry(task, parent_entry_id, body)
                         html_entry_id = entry.get("id") or args.entry_id or ""
                         final_size, zip_size = len(text4.encode("utf-8")), len(body)
                         task.steps.append(f"素材化后仍有非图片本地文件，打包 ZIP {_fmt(zr['size'])} 上传")
                     else:
-                        raise MCPError(f"素材化后剩余本地文件打包 {_fmt(zr['size'])} 超过 {args.max_zip_mb}MB 上限，暂不支持")
+                        raise MCPError(f"素材化后剩余本地文件打包未通过体积校验（{why}），暂不支持")
                 else:
                     body = text4.encode("utf-8")
                     entry = self._upload_html_entry(task, parent_entry_id, body)
@@ -1089,48 +1165,75 @@ class Uploader:
 # CLI
 # --------------------------------------------------------------------------- #
 def build_parser() -> argparse.ArgumentParser:
+    try:
+        dl = Limits.load(None, None)
+    except LimitsError:
+        dl = Limits(copy.deepcopy(BUILTIN_DEFAULTS), ["builtin"])
     p = argparse.ArgumentParser(
         prog="html_media_upload.py",
-        description="上传 HTML（单文件或目录）到乐享：默认只用 MCP，按体积自动选 raw / ZIP / 拆分 / 压缩 / 素材 策略。")
+        description="上传 HTML（单文件或目录）到乐享：默认只用 MCP，按体积自动选 raw / ZIP / 拆分 / 压缩 / 素材 策略。"
+                    "阈值来自 config/default/limits.json（可用 --profile 的 limits.json 或 --limits-file 覆盖）。")
     p.add_argument("source", help="源 HTML 文件，或包含入口 HTML（index.html 或唯一的 .html）的目录")
     p.add_argument("--target-url", help="乐享目标目录 URL（/pages/<id>）")
     p.add_argument("--parent-entry-id", help="目标父节点 entry_id")
     p.add_argument("--entry-id", help="原地更新已有 HTML 条目（/pages/<id>）；不加则新建")
     p.add_argument("--name", help="条目标题（默认取 HTML 文件名；index.html 时取所在目录名）")
-    p.add_argument("--profile", help="凭证 profile（config/<name>/config.json）")
-    p.add_argument("--config-file", help="配置文件路径")
+    p.add_argument("--profile", help="profile 名（config/<name>/config.json；存在 config/<name>/limits.json 时覆盖默认阈值）")
+    p.add_argument("--config-file", help="凭证配置文件路径")
+    p.add_argument("--limits-file", help=f"阈值配置文件（默认 {DEFAULT_LIMITS_FILE}；字段说明见该文件）")
     p.add_argument("--mcp-base-url", help="临时覆盖 MCP 地址")
     p.add_argument("--video-embed", choices=["iframe", "card"], default="iframe",
                    help="视频改写方式：iframe=内嵌乐享视频条目页、页内可播（默认）；card=链接卡片")
     p.add_argument("--embed-mode", choices=["assets", "public"], default="assets",
                    help="步骤6 素材链接：assets=lexiangla.com/assets/<id>（默认）；public=公网 CDN")
-    p.add_argument("--subdir-name", default=DEFAULT_SUBDIR_NAME, help=f"HTML 条目下存放视频/附件的目录名（默认 {DEFAULT_SUBDIR_NAME}）")
-    p.add_argument("--image-subdir-name", default=DEFAULT_IMAGE_SUBDIR_NAME,
-                   help=f"步骤6（openapi_assets）模式下图片副本目录名（默认 {DEFAULT_IMAGE_SUBDIR_NAME}，挂在 HTML 条目下）")
+    p.add_argument("--subdir-name", default=None,
+                   help=f"HTML 条目下存放视频/附件的目录名（默认 {dl.subdir_name}）")
+    p.add_argument("--image-subdir-name", default=None,
+                   help=f"步骤6（openapi_assets）模式下图片副本目录名（默认 {dl.image_subdir_name}，挂在 HTML 条目下）")
     p.add_argument("--no-archive", action="store_true", help="已废弃（新版不再为图片/音频创建目录副本），保留兼容")
     p.add_argument("--extract-inline", dest="extract_inline", action="store_true", default=True,
                    help="超限时把内嵌 base64 媒体提取成本地文件再处理（默认开启）")
     p.add_argument("--no-extract-inline", dest="extract_inline", action="store_false",
-                   help="不提取内嵌 base64（HTML 超 10MB 时通常只能报不支持）")
+                   help=f"不提取内嵌 base64（HTML 超 {dl.max_html_mb:g}MB 时通常只能报不支持）")
     p.add_argument("--inline-dir", help="内嵌媒体提取目录（默认源文件旁的 <文件名>_embedded/，须在 HTML 所在目录内）")
-    p.add_argument("--inline-min-mb", type=float, default=DEFAULT_INLINE_MIN_MB,
-                   help="只提取不小于该体积（MB）的内嵌图片；更小的保持内联（视频、PDF/Office 附件始终提取；默认 1；HTML 超限时自动下调，下限 0.125）")
-    p.add_argument("--max-html-mb", type=int, default=DEFAULT_MAX_HTML_MB,
-                   help="单个 HTML 体积上限（MB，默认 10）；超限触发剥离，处理后仍超限则报不支持")
-    p.add_argument("--max-zip-mb", type=int, default=DEFAULT_MAX_ZIP_MB,
-                   help="HTML ZIP bundle 体积上限（MB，默认 20）")
+    p.add_argument("--inline-min-mb", type=float, default=None,
+                   help=f"只提取不小于该体积（MB）的内嵌图片；更小的保持内联（视频、PDF/Office 附件始终提取；"
+                        f"默认 {dl.inline_min_mb:g}；HTML 超限时自动下调，下限 {dl.inline_image_floor_mb:g}）")
+    p.add_argument("--max-html-mb", type=float, default=None,
+                   help=f"单个 HTML 体积上限（MB，默认 {dl.max_html_mb:g}）；超限触发剥离，处理后仍超限则报不支持")
+    p.add_argument("--max-zip-mb", type=float, default=None,
+                   help=f"HTML ZIP bundle 体积上限（MB，默认 {dl.max_zip_mb:g}）")
     p.add_argument("--no-compress-images", action="store_true",
-                   help="ZIP 超 20MB 时不压缩图片，直接进入 OpenAPI 素材步骤")
+                   help="上传包超限时不压缩图片，直接进入 OpenAPI 素材步骤")
     p.add_argument("--prune", action="store_true", help="删除资源目录里未被当前 HTML 引用的旧条目")
     p.add_argument("--output-html", help="改写后 HTML 输出路径（默认同目录 <stem>.lexiang.html）")
     p.add_argument("--in-place", action="store_true", help="直接覆盖源 HTML")
     p.add_argument("--dry-run", action="store_true", help="只分析并给出策略/体积，不上传")
     p.add_argument("--force", action="store_true", help="忽略幂等检查，强制重传")
     p.add_argument("--no-incremental", action="store_true", help="不读写 manifest")
-    p.add_argument("--manifest-path", help=f"manifest 路径（默认 {MANIFEST_PATH}）")
+    p.add_argument("--manifest-path", help=f"manifest 路径（默认 {dl.manifest_resolved()}）")
     p.add_argument("--json", action="store_true", help="stdout 只输出 JSON")
     p.add_argument("--version", action="version", version=f"html_media_upload {VERSION}")
     return p
+
+
+def apply_limits(args, log) -> Limits:
+    """Load thresholds from config/default/limits.json (+ profile / --limits-file) and
+    fill CLI defaults; CLI-explicit values win."""
+    limits = Limits.load(args.profile, args.limits_file, log=log)
+    if args.max_html_mb is None:
+        args.max_html_mb = limits.max_html_mb
+    if args.max_zip_mb is None:
+        args.max_zip_mb = limits.max_zip_mb
+    if args.inline_min_mb is None:
+        args.inline_min_mb = limits.inline_min_mb
+    if not args.subdir_name:
+        args.subdir_name = limits.subdir_name
+    if not args.image_subdir_name:
+        args.image_subdir_name = limits.image_subdir_name
+    args.limits = limits
+    configure_layout(limits.layout)
+    return limits
 
 
 def summarize(results: list[dict]) -> dict:
@@ -1169,6 +1272,13 @@ def resolve_source(source: Path) -> tuple[Path, str, Path] | None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     log = (lambda msg: print(msg, file=sys.stderr)) if not args.json else (lambda msg: None)
+    try:
+        limits = apply_limits(args, log)
+    except LimitsError as error:
+        print(f"错误：{error}", file=sys.stderr)
+        return 2
+    log(f"阈值配置：{', '.join(limits.sources)}（HTML ≤ {args.max_html_mb:g}MB，ZIP ≤ {args.max_zip_mb:g}MB，"
+        f"代理资源 ≤ {limits.proxied_max_total_mb:g}MB）")
 
     source = Path(args.source).expanduser()
     resolved = resolve_source(source)
@@ -1198,7 +1308,7 @@ def main(argv: list[str] | None = None) -> int:
 
     manifest = None
     if not args.no_incremental and not args.dry_run:
-        manifest = Manifest(Path(args.manifest_path).expanduser() if args.manifest_path else MANIFEST_PATH)
+        manifest = Manifest(Path(args.manifest_path).expanduser() if args.manifest_path else limits.manifest_resolved())
 
     uploader = Uploader(client, api, cfg, args, manifest, log)
     results, exit_code = [], 0

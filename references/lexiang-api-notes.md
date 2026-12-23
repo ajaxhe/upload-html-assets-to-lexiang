@@ -54,7 +54,7 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 
 ## 5. 对照：ZIP bundle（upload-html-to-lexiang）
 
-2026-12-14 复测 bundle 管道已恢复（此前报 50090009）：`<标题>.zip` + `extension=html` 上传后条目 `extension=html`，预览时服务端托管 zip 内资源，`<video>/<audio>` 原生可播、相对路径 `<a href>` 也可用；`file_download_file` 下载回来仍是原 zip。限制是 20MB，且资源不会成为可检索的乐享条目——这正是本 skill 的适用场景。
+2026-12-14 复测 bundle 管道已恢复（此前报 50090009）：`<标题>.zip` + `extension=html` 上传后条目 `extension=html`，预览时服务端托管 zip 内资源，`<video>/<audio>` 原生可播、相对路径 `<a href>` 也可用；`file_download_file` 下载回来仍是原 zip。限制为单 HTML 20MB / ZIP 200MB / 解压后 1GB / 服务端代理资源 20MB（见第 9 节），且资源不会成为可检索的乐享条目——这正是本 skill 的适用场景。
 
 ## 6. 其它
 
@@ -79,3 +79,21 @@ OpenAPI 版 `POST /cgi-bin/v1/kb/files/upload-params`（`media_type=video`）返
 - 可行方案（0.5.0）：在 iframe 右下角原全屏按钮位置盖一个透明 `<a class="lx-video-fs-hit">`（小盒子按内容缩放比例算尺寸/贴 wrapper 右下角；大盒子 iframe 铺满时让出 `.video-container` 的 `right:25px;bottom:30px;width:44px;height:48px`）。
   点击（JS 捕获）给 wrapper 加 `.lx-video-expanded`：`position:fixed; inset:0; width:100vw; height:100vh; z-index:2147483647` 铺满预览视口，iframe 重置 `transform:none; width:100%; height:100%`；展开后点击层 CSS 改为 `right:25px; bottom:30px; width:44px; height:48px`（盖住播放器右下角全屏箭头原位），再点一次收起（Esc 也可），不额外加浮层按钮（与现网播放器交互一致）；只改 CSS 类不重载 iframe，播放不中断。
 - 实测（2026-12-17，乐享预览）：内联 `<script>` 正常执行；`position:fixed` 能正常铺满预览区域（当前导出 deck 的 `.slide` 是 `position:relative; overflow:clip` 但无 transform，fixed 不受 overflow 裁剪）；展开后视频铺满预览区且不出现右侧「知识点/文稿」面板（预览区宽度约 900–1100px）。无 JS 时点击层就是视频条目页链接（`target="_blank"`）作为降级。
+
+## 9. 后台 HTML 上传限制调整（2026-12-21）+ 阈值配置化
+
+- 林书径（frankslin）在企业微信同步的乐享后台新限制原文：
+  「统一调整 HTML 上传大小限制: 单 HTML 文件 20MB，HTML ZIP 200MB、解压后总量 1GB、服务端代理资源单文件上限和合计上限均为 20MB（除去音视频、图片、字体等直接 302 到 COS 剩余的文件总大小）」。
+- 含义拆解：
+  - 单 HTML 文件 ≤ 20MB（原 10MB）；
+  - HTML ZIP bundle ≤ 200MB（原 20MB）；
+  - ZIP 解压后总量 ≤ 1GB；
+  - 「服务端代理资源」= bundle 里**除音视频、图片、字体（这些 302 到 COS）之外**的剩余文件（CSS/JS/PDF/Office/JSON/其它），**单文件 ≤ 20MB 且合计 ≤ 20MB**。HTML 本身按单 HTML 规则单独限制。
+- 对本 skill 的影响：旧的 20MB ZIP 上限不再是最紧的约束，图片/视频通常都能留在 ZIP 里直传；新的约束主要在非媒体文件合计（代理资源）上。
+  `Uploader._fit_check()` 统一校验四项（HTML / ZIP / 解压总量 / 代理资源单文件与合计），steps 里写明未通过原因。
+  步骤5 压缩图片只对 ZIP/解压总量超限有效，若超限项是代理资源则跳过压缩直接进步骤6；步骤6 还会预估素材化后剩余的本地非媒体资源能否通过代理资源校验。
+- 配置化（0.6.0）：
+  - 所有阈值/布局参数放 `config/default/limits.json`（入库，权威数据源）；`scripts/limits.py` 负责分层合并（内置兜底 → default → `config/<profile>/limits.json` → `--limits-file`）、类型校验、未知字段提示；
+  - `html_refs.py` 的 iframe 布局与全屏点击层几何（`_LAYOUT`，`configure_layout()`）也改由 `limits.json` 的 `layout` 节注入，`#lx-video-fs-style` 里的 `25px/30px/44px/48px` 由配置生成；
+  - `compute_hash` 纳入全部阈值与 `layout`，`pipeline_version` 升为 `v7-html20-zip200`；输出记录新增 `limits` 摘要（含 sources）；
+  - `--max-html-mb` / `--max-zip-mb` / `--inline-min-mb` 默认改为 None，未显式传时取配置值；help 文本里的默认值也从配置读取。

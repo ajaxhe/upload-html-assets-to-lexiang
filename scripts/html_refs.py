@@ -559,16 +559,32 @@ def missing_placeholder(ref: str) -> str:
 # 乐享播放器 .video-container 有 min-height:500px（padding 0 25px 30px）：iframe 高度小于 500px 时
 # 内容不会自适应，播放器 / 进度条 / 播放控制条会被裁掉（小尺寸嵌入的典型症状）。
 # 因此小于该尺寸时，iframe 内部按 >=500px 高、比例与原盒子一致的安全尺寸渲染，再用 CSS 等比缩进原盒子。
-_IFRAME_MIN_HEIGHT = 500.0
-_IFRAME_IDEAL_MIN_WIDTH = 480.0
-_IFRAME_MAX_BASE_WIDTH = 900.0  # 再宽右侧会出现「知识点 / 文稿」面板
-_IFRAME_MIN_BASE_WIDTH = 320.0
-# 播放器 .video-container 的内边距（padding:0 25px 30px）：渲染时把这块白边裁到盒子外面
-_IFRAME_PAD_X = 25.0
-_IFRAME_PAD_BOTTOM = 30.0
-_IFRAME_CONTENT_MIN_H = _IFRAME_MIN_HEIGHT - _IFRAME_PAD_BOTTOM  # 470
-_IFRAME_CONTENT_MAX_W = _IFRAME_MAX_BASE_WIDTH - 2 * _IFRAME_PAD_X  # 850
-_IFRAME_CONTENT_MIN_W = 200.0  # 内容区过窄时退回不裁剪的整体缩放
+# 这些数值都是可调阈值，权威配置在 config/default/limits.json 的 "layout" 节；
+# 启动时由 html_media_upload.main() 调 configure_layout(limits.layout) 注入。
+_LAYOUT_DEFAULTS = {
+    "iframe_min_height": 500.0,        # 播放器 .video-container min-height
+    "iframe_ideal_min_width": 480.0,   # 盒子 >= 该宽且高 >= min_height 时 iframe 直接 100% 铺满
+    "iframe_max_base_width": 900.0,    # 再宽右侧会出现「知识点 / 文稿」面板
+    "iframe_min_base_width": 320.0,
+    "iframe_pad_x": 25.0,              # .video-container padding 左右（padding:0 25px 30px）
+    "iframe_pad_bottom": 30.0,         # .video-container padding 底部
+    "iframe_content_min_w": 200.0,     # 内容区过窄时退回不裁剪的整体缩放
+    "fullscreen_hit_width": 44.0,      # 全屏透明点击层尺寸（盖住播放器自带全屏按钮）
+    "fullscreen_hit_height": 48.0,
+    "fullscreen_hit_min_size": 20.0,   # 小盒子按比例缩小后的最小边长
+    "fullscreen_hit_right": 25.0,      # 点击层距右 / 下（= 播放器内边距，全屏按钮原位）
+    "fullscreen_hit_bottom": 30.0,
+}
+_LAYOUT: dict[str, float] = dict(_LAYOUT_DEFAULTS)
+
+
+def configure_layout(layout: dict | None = None) -> None:
+    """从 limits.json 的 layout 注入 / 重置布局阈值（未知键忽略，缺省回退内置默认）。"""
+    _LAYOUT.clear()
+    _LAYOUT.update(_LAYOUT_DEFAULTS)
+    for key, value in (layout or {}).items():
+        if key in _LAYOUT and isinstance(value, (int, float)) and not isinstance(value, bool):
+            _LAYOUT[key] = float(value)
 
 
 def _style_px(style: str | None, prop: str) -> float:
@@ -588,25 +604,35 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool, 
     - 盒子特别宽/窄（内容区超出 850px 宽，会触发右侧面板，或过窄）：只整体等比缩进，不裁边。
     返回 (iframe 的 style, 是否需要 wrapper overflow:hidden, 内容缩放比例；0 表示未缩放/铺满)。
     """
-    if not (box_width and box_height) or (box_height >= _IFRAME_MIN_HEIGHT and box_width >= _IFRAME_IDEAL_MIN_WIDTH):
+    lay = _LAYOUT
+    min_height = lay["iframe_min_height"]
+    ideal_min_width = lay["iframe_ideal_min_width"]
+    pad_x = lay["iframe_pad_x"]
+    pad_bottom = lay["iframe_pad_bottom"]
+    max_base_width = lay["iframe_max_base_width"]
+    min_base_width = lay["iframe_min_base_width"]
+    content_min_h = min_height - pad_bottom  # 470
+    content_max_w = max_base_width - 2 * pad_x  # 850
+    content_min_w = lay["iframe_content_min_w"]
+    if not (box_width and box_height) or (box_height >= min_height and box_width >= ideal_min_width):
         return "display:block;width:100%;height:100%;border:0;", False, 0.0
     aspect = box_width / box_height
-    content_h = _IFRAME_CONTENT_MIN_H
+    content_h = content_min_h
     content_w = content_h * aspect
-    if _IFRAME_CONTENT_MIN_W <= content_w <= _IFRAME_CONTENT_MAX_W:
-        base_w = content_w + 2 * _IFRAME_PAD_X
-        base_h = content_h + _IFRAME_PAD_BOTTOM
+    if content_min_w <= content_w <= content_max_w:
+        base_w = content_w + 2 * pad_x
+        base_h = content_h + pad_bottom
         scale = box_width / content_w
-        tx = -_IFRAME_PAD_X * scale
+        tx = -pad_x * scale
         return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
                 f"transform:translate({tx:.3f}px,0) scale({scale:.5f});transform-origin:0 0;"), True, scale
-    base_h = _IFRAME_MIN_HEIGHT
+    base_h = min_height
     base_w = base_h * aspect
-    if base_w > _IFRAME_MAX_BASE_WIDTH:
-        base_w = _IFRAME_MAX_BASE_WIDTH
+    if base_w > max_base_width:
+        base_w = max_base_width
         base_h = base_w / aspect
-    elif base_w < _IFRAME_MIN_BASE_WIDTH:
-        base_w = _IFRAME_MIN_BASE_WIDTH
+    elif base_w < min_base_width:
+        base_w = min_base_width
         base_h = base_w / aspect
     scale = box_width / base_w
     return (f"display:block;width:{base_w:.2f}px;height:{base_h:.2f}px;border:0;"
@@ -619,14 +645,14 @@ def _embed_inner_style(box_width: float, box_height: float) -> tuple[str, bool, 
 #   - 有 JS 时：点击把视频容器切到“页面内全屏”（position:fixed 铺满预览视口），
 #     展开后点击层挪到播放器右下角全屏箭头原位，再点一次收起（Esc 也可）；播放不中断（不重载 iframe）。
 #   - 无 JS 时：点击层本身就是视频条目页链接，会新窗口打开视频单独播放（降级）。
-_VIDEO_FS_STYLE = """<style id="lx-video-fs-style">
+_VIDEO_FS_STYLE_TEMPLATE = """<style id="lx-video-fs-style">
 .lx-video-embed-wrap{position:relative;}
 .lx-video-fs-hit{position:absolute;z-index:2;display:block;background:transparent;border-radius:6px;cursor:pointer;text-decoration:none;-webkit-tap-highlight-color:transparent;transition:background .15s ease,box-shadow .15s ease;}
 .lx-video-fs-hit:hover{background:rgba(255,255,255,.16);box-shadow:inset 0 0 0 2px rgba(255,255,255,.55);}
 .lx-video-embed-wrap.lx-video-expanded{position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;transform:none!important;background:#000!important;overflow:hidden!important;z-index:2147483647!important;border-radius:0!important;}
 .lx-video-embed-wrap.lx-video-expanded > iframe.lx-video-embed{position:static!important;display:block!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;min-width:0!important;min-height:0!important;transform:none!important;border:0!important;border-radius:0!important;background:#000!important;}
 /* 展开后 iframe 铺满视口，播放器 .video-container 有 padding:0 25px 30px：把点击层挪到右下角全屏箭头原位，点它收起 */
-.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-hit{display:block!important;right:25px!important;bottom:30px!important;width:44px!important;height:48px!important;}
+.lx-video-embed-wrap.lx-video-expanded > .lx-video-fs-hit{display:block!important;right:__HIT_R__px!important;bottom:__HIT_B__px!important;width:__HIT_W__px!important;height:__HIT_H__px!important;}
 </style>"""
 
 _VIDEO_FS_SCRIPT = """<script id="lx-video-fs-js">
@@ -655,10 +681,18 @@ _VIDEO_FS_SCRIPT = """<script id="lx-video-fs-js">
 </script>"""
 
 
+def _video_fs_style() -> str:
+    return (_VIDEO_FS_STYLE_TEMPLATE
+            .replace("__HIT_R__", f"{_LAYOUT['fullscreen_hit_right']:g}")
+            .replace("__HIT_B__", f"{_LAYOUT['fullscreen_hit_bottom']:g}")
+            .replace("__HIT_W__", f"{_LAYOUT['fullscreen_hit_width']:g}")
+            .replace("__HIT_H__", f"{_LAYOUT['fullscreen_hit_height']:g}"))
+
+
 def _inject_video_fs_assets(out: str) -> str:
     add = ""
     if 'id="lx-video-fs-style"' not in out:
-        add += _VIDEO_FS_STYLE
+        add += _video_fs_style()
     if 'id="lx-video-fs-js"' not in out:
         add += _VIDEO_FS_SCRIPT
     if not add:
@@ -675,10 +709,11 @@ def _fs_hit_geometry(box_width: float, box_height: float, scale: float) -> str:
     小盒子模式内容铺满 wrapper（内边距已被裁掉）→ 贴 wrapper 右下角并按缩放比例缩小；
     大盒子模式 iframe 铺满，播放器 .video-container 有 padding:0 25px 30px → 留出这圈边。"""
     if scale and scale > 0:
-        w = max(20.0, 44.0 * scale)
-        h = max(20.0, 48.0 * scale)
+        w = max(_LAYOUT["fullscreen_hit_min_size"], _LAYOUT["fullscreen_hit_width"] * scale)
+        h = max(_LAYOUT["fullscreen_hit_min_size"], _LAYOUT["fullscreen_hit_height"] * scale)
         return f"right:0;bottom:0;width:{w:.2f}px;height:{h:.2f}px;"
-    return "right:25px;bottom:30px;width:44px;height:48px;"
+    return (f"right:{_LAYOUT['fullscreen_hit_right']:g}px;bottom:{_LAYOUT['fullscreen_hit_bottom']:g}px;"
+            f"width:{_LAYOUT['fullscreen_hit_width']:g}px;height:{_LAYOUT['fullscreen_hit_height']:g}px;")
 
 
 def _video_fs_controls_html(page_url: str, geometry: str) -> str:
@@ -729,7 +764,7 @@ def video_iframe_html(embed_url: str, label: str, width: int = 0, height: int = 
             f'<div class="lx-video-embed-wrap" style="{wrapper_style}">'
             f'<iframe {start_attrs}style="{inner_style}"></iframe>{hit}</div>'
         )
-    max_width = f"{max(width, 480)}px" if width else "800px"
+    max_width = f"{max(width, _LAYOUT['iframe_ideal_min_width']):g}px" if width else "800px"
     ratio = width / height if width and height and 0.4 <= width / height <= 2.6 else 16 / 10
     aspect = f"{ratio:.4f}".rstrip("0").rstrip(".")
     # NB: no loading="lazy" — inside a CSS transform:scale() deck Chromium may never load a lazy iframe
